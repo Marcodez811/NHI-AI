@@ -11,7 +11,7 @@ from taskiq.depends.progress_tracker import TaskProgress
 from taskiq_redis.exceptions import ResultIsMissingError
 
 from app.models.chat import ChatQaWorkspace
-from app.models.legislative_qa import QaJobStatusResponse, QaRevision, QaTaskPayload, QaTaskResult, ReviseQaRequest
+from app.models.legislative_qa import QaJobStatusResponse, QaRevision, QaTarget, QaTaskPayload, QaTaskResult, ReviseQaRequest
 from app.models.slides import JobStatus
 from app.services.agentic.contracts import AgentPhase, AgentTaskPayload
 from app.services.artifacts import ArtifactRepository, ArtifactStorage, ArtifactStorageError
@@ -146,9 +146,11 @@ async def start_revision(
     entry, base = await load_version(workspace, base_id, artifacts, storage)
     if entry.get("kind") != "ai":
         raise QaError("qa_revision_base", "只能修訂 AI 撰寫的版本。")
+    targets = request.targets or [QaTarget(question_no=request.question_no, part=request.part, section=request.section)]
+    first = targets[0]
     scope = QaRevision(
-        base_artifact_id=base_id, question_no=request.question_no, part=request.part, section=request.section,
-        instruction=request.instruction.strip(),
+        base_artifact_id=base_id, question_no=first.question_no, part=first.part, section=first.section,
+        targets=targets if len(targets) > 1 else [], instruction=request.instruction.strip(),
     )
     validate_scope(base, scope)
     build_writer_input(workspace, base.session_label)

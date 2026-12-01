@@ -24,7 +24,9 @@ import { ApiError } from "../api/client";
 const POLL_MS = 2000;
 
 /** What the export card shows for the AI-writing job: running (with phase) or the last failure. */
-type QaGenerationView = { running: boolean; phase: string | null; error: string | null };
+type QaGenerationView = {
+    running: boolean; phase: string | null; error: string | null; startedAt?: string | null; revision?: boolean;
+};
 
 /**
  * The 立院QA mode of one conversation: whether the skill is on, the live
@@ -186,7 +188,10 @@ export function useQaSkill(
         if (previous && next && next !== previous && latest?.revised_from) setPreviewId((open) => (open ? next : open));
     }, [latest?.artifact_id, latest?.revised_from]);
 
-    const generation: QaGenerationView = { running: Boolean(jobId), phase, error: generationError };
+    const generation: QaGenerationView = {
+        running: Boolean(jobId), phase, error: generationError,
+        startedAt: workspace?.generation?.started_at ?? null, revision: Boolean(workspace?.generation?.revision),
+    };
 
     /** Produces the outline-wording Word file, then re-reads the workspace so its versions list shows it. */
     const createOutlineDocument = useCallback(async (sessionLabel?: string) => {

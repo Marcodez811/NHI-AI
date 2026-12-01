@@ -114,10 +114,14 @@ export interface QaVersionContent {
 }
 
 export type QaPart = "short" | "detail" | "both";
-export interface QaRevisionInput {
+export interface QaRevisionTarget {
     question_no: number;
     part: QaPart;
     section?: number | null;
+}
+/** One target (`question_no` + `part`), or several in one job (`targets`, exclusive with the single fields). */
+export type QaRevisionInput = ({ question_no: number; part: QaPart; section?: number | null; targets?: undefined }
+    | { targets: QaRevisionTarget[]; question_no?: undefined; part?: undefined; section?: undefined }) & {
     instruction: string;
     /** Defaults to the latest AI version on the server. */
     base_artifact_id?: string;

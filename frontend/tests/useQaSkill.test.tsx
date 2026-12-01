@@ -160,14 +160,14 @@ describe("useChatSession skill mode", () => {
             qaApi.fetchQaGeneration.mockResolvedValueOnce({ job_id: "j1", status: "running", phase: "drafting" });
             await act(async () => { await result.current.qa.startGeneration("11-5"); });
             expect(qaApi.startQaGeneration).toHaveBeenCalledWith("s1", "11-5");
-            await waitFor(() => expect(result.current.qa.generation).toEqual({ running: true, phase: "drafting", error: null }));
+            await waitFor(() => expect(result.current.qa.generation).toMatchObject({ running: true, phase: "drafting", error: null }));
 
             const versions = [{ kind: "ai", artifact_id: "a1", title: "11-5 立法院QA（1 題）", created_at: "", download_url: "/x" }];
             qaApi.fetchQaWorkspace.mockResolvedValue({ ...workspace, stage: "ready", versions });
             qaApi.fetchQaGeneration.mockResolvedValue({ job_id: "j1", status: "completed", phase: "completed", artifact_id: "a1" });
             await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
             await waitFor(() => expect(result.current.qa.workspace?.versions).toEqual(versions));
-            expect(result.current.qa.generation).toEqual({ running: false, phase: null, error: null });
+            expect(result.current.qa.generation).toMatchObject({ running: false, phase: null, error: null });
         } finally {
             vi.useRealTimers();
         }

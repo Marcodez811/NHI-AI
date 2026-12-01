@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.models.legislative_qa import QaRevision
+from app.models.legislative_qa import QaRevision, QaTarget
 from app.services.agentic.contracts import DeterministicValidationError
 from app.services.chat.skills.legislative_qa import QaError
 from app.services.legislative_qa.document import Paragraph, QaDocQuestion, QaDocument, QaIssue, Section, SourceIndex
@@ -18,8 +18,30 @@ from app.services.legislative_qa.writer import AiOutput, AiParagraph, AiQuestion
 NOTE_LIMIT = 100
 
 
+def scope_targets(scope: QaRevision) -> list[QaTarget]:
+    """Every target of the revision (the single one in the plain fields, or the multi-target list)."""
+
+    return scope.targets or [QaTarget(question_no=scope.question_no, part=scope.part, section=scope.section)]
+
+
 def scoped_parts(scope: QaRevision) -> tuple[str, ...]:
     return ("short", "detail") if scope.part == "both" else (scope.part,)
+
+
+def _plan(scope: QaRevision) -> dict[int, dict[str, set[int] | None]]:
+    """question no -> part -> the sections to rewrite (``None`` = the whole part)."""
+
+    plan: dict[int, dict[str, set[int] | None]] = {}
+    for target in scope_targets(scope):
+        parts = plan.setdefault(target.question_no, {})
+        for part in (("short", "detail") if target.part == "both" else (target.part,)):
+            if target.section is None:
+                parts[part] = None
+            elif part not in parts:
+                parts[part] = {target.section}
+            elif parts[part] is not None:
+                parts[part].add(target.section)
+    return plan
 
 
 def revision_note(instruction: str) -> str:
@@ -30,26 +52,29 @@ def revision_note(instruction: str) -> str:
 def in_scope(issue: QaIssue, scope: QaRevision) -> bool:
     """Whether the revision is responsible for ``issue`` (a disagreement of 簡答 and 詳答 always is)."""
 
-    if issue.question_no != scope.question_no:
+    parts = _plan(scope).get(issue.question_no)
+    if parts is None:
         return False
     if issue.kind == "inconsistent":
         return True
-    if issue.part not in scoped_parts(scope):
+    if issue.part not in parts:
         return False
-    return scope.section is None or issue.section in (None, scope.section)
+    sections = parts[issue.part]
+    return sections is None or issue.section is None or issue.section in sections
 
 
 def validate_scope(base: QaDocument, scope: QaRevision) -> None:
-    """The scope must point at a question, part and section the base really has."""
+    """Every target must point at a question, part and section the base really has."""
 
-    question = next((item for item in base.questions if item.no == scope.question_no), None)
-    if question is None:
-        raise QaError("qa_question_not_found", f"沒有第 {scope.question_no} 題。")
-    if scope.section is not None:
-        if scope.part == "both":
-            raise QaError("qa_revision_scope", "指定段落時要選擇簡答或詳答其中之一。")
-        if scope.section >= len(getattr(question, scope.part)):
-            raise QaError("qa_revision_scope", f"第 {scope.question_no} 題沒有第 {scope.section + 1} 個段落。")
+    for target in scope_targets(scope):
+        question = next((item for item in base.questions if item.no == target.question_no), None)
+        if question is None:
+            raise QaError("qa_question_not_found", f"沒有第 {target.question_no} 題。")
+        if target.section is not None:
+            if target.part == "both":
+                raise QaError("qa_revision_scope", "指定段落時要選擇簡答或詳答其中之一。")
+            if target.section >= len(getattr(question, target.part)):
+                raise QaError("qa_revision_scope", f"第 {target.question_no} 題沒有第 {target.section + 1} 個段落。")
 
 
 def _evidence_ids(writer_input: dict[str, Any], no: int) -> dict[str, list[str]]:
@@ -90,29 +115,31 @@ def ai_from_document(base: QaDocument, writer_input: dict[str, Any]) -> AiOutput
     return AiOutput(questions=questions)
 
 
-def _restored(base: list[AiSection], new: list[AiSection], scope: QaRevision) -> list[AiSection]:
-    if scope.section is None:
+def _restored(base: list[AiSection], new: list[AiSection], sections: set[int] | None) -> list[AiSection]:
+    if sections is None:
         return new
     if len(new) != len(base):
-        raise DeterministicValidationError(f"只修改第 {scope.section + 1} 個段落時，不可增減段落數量（應為 {len(base)} 個）。")
-    return [new[index] if index == scope.section else base[index] for index in range(len(base))]
+        numbers = "、".join(str(index + 1) for index in sorted(sections))
+        raise DeterministicValidationError(f"只修改第 {numbers} 個段落時，不可增減段落數量（應為 {len(base)} 個）。")
+    return [new[index] if index in sections else base[index] for index in range(len(base))]
 
 
 def restore_out_of_scope(base: AiOutput, output: AiOutput, scope: QaRevision) -> AiOutput:
     """``output`` with every question, part and section outside the scope replaced by the base's."""
 
     originals = {question.no: question for question in base.questions}
-    parts = scoped_parts(scope)
+    plan = _plan(scope)
     questions = []
     for answer in output.questions:
         original = originals.get(answer.no)
-        if original is None or answer.no != scope.question_no:
+        parts = plan.get(answer.no)
+        if original is None or parts is None:
             questions.append(original or answer)
             continue
         questions.append(AiQuestion(
             no=answer.no,
-            short=_restored(original.short, answer.short, scope) if "short" in parts else original.short,
-            detail=_restored(original.detail, answer.detail, scope) if "detail" in parts else original.detail,
+            short=_restored(original.short, answer.short, parts["short"]) if "short" in parts else original.short,
+            detail=_restored(original.detail, answer.detail, parts["detail"]) if "detail" in parts else original.detail,
         ))
     return AiOutput(questions=questions)
 
@@ -132,19 +159,19 @@ def build_revised_document(
     sources = SourceIndex()
     sources.names = list(base.sources)
     answers = {answer.no: answer for answer in output.questions}
-    parts = scoped_parts(scope)
+    plan = _plan(scope)
     questions: list[QaDocQuestion] = []
     for question in base.questions:
         copy = question.model_copy(deep=True)
-        if question.no == scope.question_no:
+        if question.no in plan:
             ids = {item["id"]: item["source"] for item in next(
                 spec for spec in writer_input["questions"] if spec["no"] == question.no)["evidence"]}
-            for part in parts:
+            for part, sections in plan[question.no].items():
                 written = getattr(answers[question.no], part)
                 current = getattr(copy, part)
-                indexes = range(len(written)) if scope.section is None else [scope.section]
+                indexes = range(len(written)) if sections is None else sorted(sections)
                 rebuilt = {index: document_section(written[index], ids, sources) for index in indexes}
-                setattr(copy, part, [rebuilt[index] for index in indexes] if scope.section is None
+                setattr(copy, part, [rebuilt[index] for index in indexes] if sections is None
                         else [rebuilt.get(index, current[index]) for index in range(len(current))])
         questions.append(copy)
     names, remap = _used_remap(questions, sources.names)

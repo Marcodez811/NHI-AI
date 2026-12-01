@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Check, ChevronDown, CircleAlert, Download, FileText, Loader2, Plus, Trash2, Upload } from "lucide-react";
 import { ApiError } from "../../../lib/api/client";
@@ -415,16 +415,6 @@ function OutlineEditor({ no, outline, qa, onDone }: {
     );
 }
 
-const PHASE_LABELS: Record<string, string> = {
-    queued: "排隊中",
-    preparing: "整理資料",
-    drafting: "AI 撰寫中",
-    validating: "檢查格式",
-    reviewing: "AI 檢核中",
-    revising: "AI 修訂中",
-    publishing: "產生 Word 文件",
-};
-
 export const ISSUE_KIND_LABELS: Record<QaIssueKind, string> = {
     numeric: "數字與原文不符",
     inconsistent: "簡答與詳答不一致",
@@ -434,26 +424,124 @@ export const ISSUE_KIND_LABELS: Record<QaIssueKind, string> = {
     style: "格式或語氣",
 };
 
-export function GenerationStatus({ phase }: { phase: string | null }) {
+const GENERATION_STEPS = ["準備資料", "AI 撰寫", "AI 檢核", "產生 Word"];
+const PHASE_STEP: Record<string, number> = {
+    queued: 0, preparing: 0, drafting: 1, validating: 1, reviewing: 2, revising: 2, publishing: 3,
+};
+
+function elapsedText(ms: number): string {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** Step track + elapsed clock of the running AI-writing job (a first draft, or a revision when `revision`). */
+export function GenerationStatus({ phase, startedAt, revision = false }: {
+    phase: string | null; startedAt?: string | null; revision?: boolean;
+}) {
+    const [fallback] = useState(() => Date.now());
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    const parsed = startedAt ? new Date(startedAt).getTime() : Number.NaN;
+    const started = Number.isNaN(parsed) ? fallback : parsed;
+    const current = PHASE_STEP[phase ?? "queued"] ?? 0;
     return (
-        <div role="status" className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            {PHASE_LABELS[phase ?? "queued"] ?? "處理中"}，約需幾分鐘，可以先離開這個頁面…
+        <div role="status" className="flex flex-col gap-2 rounded-xl border border-border bg-muted/30 p-3 text-xs">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <span className="font-medium">{revision ? "AI 修訂中" : "AI 撰寫文件中"}</span>
+                <span className="tabular-nums text-muted-foreground">已進行 {elapsedText(now - started)}</span>
+            </div>
+            <ol aria-label="進度" className="flex flex-wrap gap-x-3 gap-y-1">
+                {GENERATION_STEPS.map((label, index) => {
+                    const text = index === 2 && phase === "revising" ? "依檢核修訂" : label;
+                    return (
+                        <li key={label} aria-current={index === current ? "step" : undefined}
+                            className={cn("inline-flex items-center gap-1",
+                                index < current && "text-primary", index === current && "font-semibold text-foreground",
+                                index > current && "text-muted-foreground")}>
+                            {index < current && <Check className="size-3.5" aria-hidden="true" />}
+                            {index === current && <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />}
+                            {text}
+                        </li>
+                    );
+                })}
+            </ol>
+            <p className="text-muted-foreground">約需幾分鐘，可以先離開這個頁面</p>
         </div>
     );
 }
 
-function IssueList({ issues }: { issues: QaIssue[] }) {
+function groupIssues(issues: QaIssue[]): { question_no: number; part: "short" | "detail"; issues: QaIssue[] }[] {
+    const groups = new Map<string, { question_no: number; part: "short" | "detail"; issues: QaIssue[] }>();
+    for (const issue of issues) {
+        const key = `${issue.question_no}:${issue.part}`;
+        const group = groups.get(key) ?? { question_no: issue.question_no, part: issue.part, issues: [] };
+        group.issues.push(issue);
+        groups.set(key, group);
+    }
+    return [...groups.values()];
+}
+
+const INSTRUCTION_LIMIT = 500;
+
+/** "請修正檢核發現的問題" plus the messages, cut at whole lines to fit the request's instruction limit. */
+function fixInstruction(issues: QaIssue[], withLabel: boolean): string {
+    let text = "請修正檢核發現的問題：";
+    for (const issue of issues) {
+        const line = `\n- ${withLabel ? `第 ${issue.question_no} 題${issue.part === "short" ? "簡答" : "詳答"}：` : ""}${issue.message.replace(/\s+/g, " ")}`;
+        if (text.length + line.length > INSTRUCTION_LIMIT) {
+            const room = INSTRUCTION_LIMIT - text.length - 1;
+            if (text.length === "請修正檢核發現的問題：".length && room > 8) text += `${line.slice(0, room)}…`;
+            break;
+        }
+        text += line;
+    }
+    return text;
+}
+
+function IssueList({ issues, version, qa }: { issues: QaIssue[]; version: QaVersion; qa: QaController }) {
+    const { busy, error, run } = useRun();
+    const groups = groupIssues(issues);
+    const disabled = busy || qa.generation.running;
+    const fix = (targets: { question_no: number; part: "short" | "detail" }[], list: QaIssue[], withLabel: boolean) => {
+        const instruction = fixInstruction(list, withLabel);
+        const body = targets.length === 1
+            ? { ...targets[0], instruction, base_artifact_id: version.artifact_id }
+            : { targets, instruction, base_artifact_id: version.artifact_id };
+        void run(() => qa.reviseVersion(body));
+    };
     return (
-        <ul className="flex flex-col gap-1 rounded-lg bg-muted/40 p-2 text-xs">
-            {issues.map((issue, index) => (
-                <li key={index} className="flex flex-wrap items-baseline gap-x-1.5 break-words">
-                    <span className="font-medium">第 {issue.question_no} 題　{issue.part === "short" ? "簡答" : "詳答"}</span>
-                    <Badge variant="outline">{ISSUE_KIND_LABELS[issue.kind] ?? issue.kind}</Badge>
-                    <span className="text-muted-foreground">{issue.message}</span>
-                </li>
-            ))}
-        </ul>
+        <div className="flex flex-col gap-1.5">
+            {groups.length > 1 && (
+                <Button type="button" variant="outline" size="sm" className="self-start" disabled={disabled}
+                    onClick={() => fix(groups.map(({ question_no, part }) => ({ question_no, part })), issues, true)}>
+                    全部請 AI 修正
+                </Button>
+            )}
+            <ul className="flex flex-col gap-1 rounded-lg bg-muted/40 p-2 text-xs">
+                {groups.map((group) => (
+                    <li key={`${group.question_no}:${group.part}`} className="flex flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="font-medium">第 {group.question_no} 題　{group.part === "short" ? "簡答" : "詳答"}</span>
+                            <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={disabled}
+                                aria-label={`請 AI 修正第 ${group.question_no} 題${group.part === "short" ? "簡答" : "詳答"}`}
+                                onClick={() => fix([{ question_no: group.question_no, part: group.part }], group.issues, false)}>
+                                請 AI 修正
+                            </Button>
+                        </div>
+                        {group.issues.map((issue, index) => (
+                            <div key={index} className="flex flex-wrap items-baseline gap-x-1.5 break-words pl-2">
+                                <Badge variant="outline">{ISSUE_KIND_LABELS[issue.kind] ?? issue.kind}</Badge>
+                                <span className="text-muted-foreground">{issue.message}</span>
+                            </div>
+                        ))}
+                    </li>
+                ))}
+            </ul>
+            <ErrorLine message={error} />
+        </div>
     );
 }
 
@@ -493,8 +581,8 @@ function RevisionNote({ version, baseTime }: { version: QaVersion; baseTime: str
     );
 }
 
-function VersionRow({ version, latest, baseTime, onOpen, active }: {
-    version: QaVersion; latest: boolean; baseTime: string | null; onOpen: () => void; active: boolean;
+function VersionRow({ version, latest, baseTime, onOpen, active, qa }: {
+    version: QaVersion; latest: boolean; baseTime: string | null; onOpen: () => void; active: boolean; qa: QaController;
 }) {
     const [open, setOpen] = useState(false);
     const time = versionTime(version.created_at);
@@ -516,7 +604,7 @@ function VersionRow({ version, latest, baseTime, onOpen, active }: {
                 </a>
             </div>
             <RevisionNote version={version} baseTime={baseTime} />
-            {open && <IssueList issues={version.issues ?? []} />}
+            {open && <IssueList issues={version.issues ?? []} version={version} qa={qa} />}
         </li>
     );
 }
@@ -524,7 +612,7 @@ function VersionRow({ version, latest, baseTime, onOpen, active }: {
 function DocumentExport({ versions, qa }: { versions: QaVersion[]; qa: QaController }) {
     const [label, setLabel] = useState("");
     const { busy, error, run } = useRun();
-    const { running, phase, error: failure } = qa.generation;
+    const { running, phase, error: failure, startedAt, revision } = qa.generation;
     return (
         <section data-qa-card="document" aria-label="Word 文件"
             className="-mt-7 flex min-w-0 flex-col gap-3 rounded-2xl border border-border bg-card p-3 text-sm sm:p-4">
@@ -543,14 +631,14 @@ function DocumentExport({ versions, qa }: { versions: QaVersion[]; qa: QaControl
                     僅輸出大綱版
                 </Button>
             </div>
-            {running && <GenerationStatus phase={phase} />}
+            {running && <GenerationStatus phase={phase} startedAt={startedAt} revision={revision} />}
             {failure && !running && <ErrorLine message={`AI 撰寫失敗：${failure}`} />}
             {versions.length > 0 && (
                 <ul aria-label="已產生的版本" className="flex flex-col divide-y divide-border/60 rounded-xl border border-border/60">
                     {versions.map((version, index) => (
                         <VersionRow key={version.artifact_id} version={version} latest={index === 0 && versions.length > 1}
                             baseTime={versionTime(versions.find((item) => item.artifact_id === version.revised_from)?.created_at ?? "")}
-                            active={qa.previewId === version.artifact_id} onOpen={() => qa.openPreview(version.artifact_id)} />
+                            active={qa.previewId === version.artifact_id} qa={qa} onOpen={() => qa.openPreview(version.artifact_id)} />
                     ))}
                 </ul>
             )}

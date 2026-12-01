@@ -198,7 +198,8 @@ async def test_revise_queues_a_job_on_the_latest_ai_version_and_refuses_a_second
     assert started.status.value == "queued"
     revision = task.payload.input["revision"]
     assert revision == {
-        "base_artifact_id": str(artifact.id), "question_no": 1, "part": "short", "section": None, "instruction": "肯定一點",
+        "base_artifact_id": str(artifact.id), "question_no": 1, "part": "short", "section": None, "targets": [],
+        "instruction": "肯定一點",
     }
     assert task.payload.input["session_label"] == "11-5"
     stored = await repository.get_qa_workspace(session_id)
@@ -209,6 +210,30 @@ async def test_revise_queues_a_job_on_the_latest_ai_version_and_refuses_a_second
     with pytest.raises(HTTPException) as generating:
         await generate_qa_document(session_id, GenerateQaRequest(), repository, backend, task)
     assert generating.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_revise_accepts_several_targets_in_one_job(tmp_path):
+    repository, backend, task = InMemoryChatRepository(), Backend(), Task()
+    session_id, _, artifacts, storage = await _with_version(repository, tmp_path)
+    request = ReviseQaRequest(
+        targets=[{"question_no": 1, "part": "short"}, {"question_no": 1, "part": "detail", "section": 0}],
+        instruction="修正",
+    )
+    await revise_qa_document(session_id, request, repository, backend, task, artifacts, storage)
+    revision = task.payload.input["revision"]
+    assert revision["targets"] == [
+        {"question_no": 1, "part": "short", "section": None}, {"question_no": 1, "part": "detail", "section": 0},
+    ]
+    with pytest.raises(HTTPException) as bad:
+        await revise_qa_document(
+            session_id, ReviseQaRequest(targets=[{"question_no": 7, "part": "short"}], instruction="x"),
+            repository, backend, task, artifacts, storage)
+    assert bad.value.status_code in (404, 409, 422)
+    with pytest.raises(ValueError):
+        ReviseQaRequest(question_no=1, part="short", targets=[{"question_no": 1, "part": "short"}], instruction="x")
+    with pytest.raises(ValueError):
+        ReviseQaRequest(instruction="x")
 
 
 @pytest.mark.asyncio

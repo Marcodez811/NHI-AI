@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatComposer } from "../components/chat/ChatComposer";
@@ -292,10 +292,88 @@ describe("outline card", () => {
         const ws = workspace({ stage: "generating", outline: { "1": outline(true) } });
         const { rerender } = render(<ChatMessageList messages={[turn([card(1)])]}
             qa={controller({ generation: { running: true, phase: "reviewing", error: null } }, ws)} />);
-        expect(screen.getByRole("status")).toHaveTextContent("AI 檢核中");
+        expect(screen.getByRole("status")).toHaveTextContent("AI 檢核");
         rerender(<ChatMessageList messages={[turn([card(1)])]}
             qa={controller({ generation: { running: true, phase: "revising", error: null } }, ws)} />);
-        expect(screen.getByRole("status")).toHaveTextContent("AI 修訂中");
+        expect(screen.getByRole("status")).toHaveTextContent("依檢核修訂");
+    });
+
+    const stepOf = () => screen.getByRole("listitem", { current: "step" }) as HTMLElement;
+    const progressWs = () => workspace({ stage: "generating", outline: { "1": outline(true) } });
+
+    it("marks the current step of the progress track for each phase", () => {
+        const expected: [string, string][] = [
+            ["queued", "準備資料"], ["drafting", "AI 撰寫"], ["validating", "AI 撰寫"], ["reviewing", "AI 檢核"],
+            ["revising", "依檢核修訂"], ["publishing", "產生 Word"],
+        ];
+        for (const [phase, label] of expected) {
+            const { unmount } = render(<ChatMessageList messages={[turn([card(1)])]}
+                qa={controller({ generation: { running: true, phase, error: null } }, progressWs())} />);
+            expect(stepOf()).toHaveTextContent(label);
+            unmount();
+        }
+    });
+
+    it("ticks an elapsed clock from the job start and titles a revision", () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date("2026-11-24T05:01:05Z"));
+            const generation = { running: true, phase: "drafting", error: null, startedAt: "2026-11-24T05:00:00Z", revision: true };
+            render(<ChatMessageList messages={[turn([card(1)])]} qa={controller({ generation }, progressWs())} />);
+            expect(screen.getByRole("status")).toHaveTextContent("AI 修訂中");
+            expect(screen.getByRole("status")).toHaveTextContent("已進行 1:05");
+            act(() => { vi.advanceTimersByTime(3000); });
+            expect(screen.getByRole("status")).toHaveTextContent("已進行 1:08");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    describe("fixing flagged issues", () => {
+        const issues = [
+            { question_no: 1, part: "short" as const, kind: "numeric" as const, message: "數字 0.9999 不在原文" },
+            { question_no: 1, part: "short" as const, kind: "style" as const, message: "語氣太硬" },
+            { question_no: 2, part: "detail" as const, kind: "unsupported" as const, message: "沒有依據" },
+        ];
+        const versions = [{
+            artifact_id: "a2", title: "新版", created_at: "", download_url: "/x", kind: "ai" as const, checked: true, issues,
+        }];
+        const open = async (qa: QaController) => {
+            render(<ChatMessageList messages={[turn([card(1)])]} qa={qa} />);
+            await userEvent.click(screen.getByRole("button", { name: /3 項待確認/ }));
+        };
+        const ready = () => workspace({ stage: "ready", outline: { "1": outline(true) }, versions });
+
+        it("revises one question and part from the messages of its group", async () => {
+            const qa = controller({}, ready());
+            await open(qa);
+            await userEvent.click(screen.getByRole("button", { name: "請 AI 修正第 1 題簡答" }));
+            expect(qa.reviseVersion).toHaveBeenCalledTimes(1);
+            const body = vi.mocked(qa.reviseVersion).mock.calls[0][0];
+            expect(body).toMatchObject({ question_no: 1, part: "short", base_artifact_id: "a2" });
+            expect(body.instruction).toContain("數字 0.9999 不在原文");
+            expect(body.instruction).toContain("語氣太硬");
+            expect(body.instruction.length).toBeLessThanOrEqual(500);
+        });
+
+        it("fixes every group in one request", async () => {
+            const qa = controller({}, ready());
+            await open(qa);
+            await userEvent.click(screen.getByRole("button", { name: "全部請 AI 修正" }));
+            expect(qa.reviseVersion).toHaveBeenCalledTimes(1);
+            const body = vi.mocked(qa.reviseVersion).mock.calls[0][0];
+            expect(body).toMatchObject({
+                targets: [{ question_no: 1, part: "short" }, { question_no: 2, part: "detail" }], base_artifact_id: "a2",
+            });
+            expect(body.instruction).toContain("沒有依據");
+        });
+
+        it("disables the buttons while a job runs", async () => {
+            const qa = controller({ generation: { running: true, phase: "drafting", error: null } }, ready());
+            await open(qa);
+            expect(screen.getByRole("button", { name: "全部請 AI 修正" })).toBeDisabled();
+            expect(screen.getByRole("button", { name: "請 AI 修正第 2 題詳答" })).toBeDisabled();
+        });
     });
 
     it("lists unresolved issues of a checked AI version behind a ⚠ toggle", async () => {
@@ -355,9 +433,9 @@ describe("outline card", () => {
         const ws = workspace({ stage: "generating", outline: { "1": outline(true) }, versions });
         const running = controller({ generation: { running: true, phase: "drafting", error: null } }, ws);
         const { unmount } = render(<ChatMessageList messages={[turn([card(1)])]} qa={running} />);
-        expect(screen.getByRole("status")).toHaveTextContent("AI 撰寫中");
+        expect(screen.getByRole("status")).toHaveTextContent("AI 撰寫文件中");
         expect(screen.getByRole("button", { name: "產生 Word 文件" })).toBeDisabled();
-        expect(screen.getByText("AI 撰寫")).toBeInTheDocument();
+        expect(screen.getAllByText("AI 撰寫")).toHaveLength(2);
         expect(screen.getByText("大綱版")).toBeInTheDocument();
         unmount();
         const failed = controller({ generation: { running: false, phase: null, error: "格式不正確" } }, workspace({ stage: "ready", outline: { "1": outline(true) } }));

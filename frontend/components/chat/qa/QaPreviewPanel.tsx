@@ -206,8 +206,9 @@ function SourceList({ sources }: { sources: string[] }) {
     );
 }
 
-function PreviewBody({ document, base, sessionVersionId, running, phase, onRevise, baseTime }: {
+function PreviewBody({ document, base, sessionVersionId, running, phase, startedAt, onRevise, baseTime }: {
     document: QaDocument; base: QaDocument | null; sessionVersionId: string; running: boolean; phase: string | null;
+    startedAt?: string | null;
     onRevise: (body: QaRevisionInput) => Promise<unknown>; baseTime: string;
 }) {
     const [part, setPart] = useState<PreviewPart>("short");
@@ -231,7 +232,7 @@ function PreviewBody({ document, base, sessionVersionId, running, phase, onRevis
                                 })} />
                         )}
                     </div>
-                    {running && <GenerationStatus phase={phase} />}
+                    {running && <GenerationStatus phase={phase} startedAt={startedAt} revision />}
                     {base && <ChangeLegend baseTime={baseTime} note={document.revision_note} />}
                     <PartView document={document} question={question} part={part} base={base} />
                     <SourceList sources={document.sources} />
@@ -251,7 +252,7 @@ export function QaPreviewPanel({ sessionId, versions, selectedId, onSelect, onCl
     selectedId: string;
     onSelect: (id: string) => void;
     onClose: () => void;
-    generation: { running: boolean; phase: string | null };
+    generation: { running: boolean; phase: string | null; startedAt?: string | null };
     onRevise: (body: QaRevisionInput) => Promise<unknown>;
 }) {
     const current = useQaVersion(sessionId, selectedId);
@@ -282,7 +283,7 @@ export function QaPreviewPanel({ sessionId, versions, selectedId, onSelect, onCl
             </header>
             {document ? (
                 <PreviewBody document={document} base={base.content?.document ?? null} sessionVersionId={selectedId}
-                    running={generation.running} phase={generation.phase} onRevise={onRevise}
+                    running={generation.running} phase={generation.phase} startedAt={generation.startedAt} onRevise={onRevise}
                     baseTime={versionTime(versions.find((item) => item.artifact_id === baseId)?.created_at ?? "")} />
             ) : current.error ? (
                 <div role="alert" className="flex items-center gap-2 p-4 text-sm text-destructive">

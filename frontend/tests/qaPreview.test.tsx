@@ -189,7 +189,7 @@ describe("QaPreviewPanel", () => {
         renderPanel("v1", { generation: { running: true, phase: "drafting" } });
         await screen.findByText("一、成效數據：");
         expect(screen.getByRole("button", { name: "修改這段" })).toBeDisabled();
-        expect(screen.getByRole("status")).toHaveTextContent("AI 撰寫中");
+        expect(screen.getByRole("status")).toHaveTextContent("AI 修訂中");
         cleanup();
         clearQaVersionCache();
         mockVersions({ v1: doc({ kind: "outline" }) });

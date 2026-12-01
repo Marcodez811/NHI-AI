@@ -122,6 +122,38 @@ def test_issues_in_scope():
     assert in_scope(sec, _scope(part="detail", section=1)) and not in_scope(sec, _scope(part="detail", section=0))
 
 
+def test_multi_target_scope_covers_each_target_and_restores_the_rest():
+    scope = _scope(targets=[
+        {"question_no": 1, "part": "short"}, {"question_no": 1, "part": "detail", "section": 1},
+        {"question_no": 2, "part": "detail"},
+    ])
+    validate_scope(_doc(), scope)
+    with pytest.raises(QaError):
+        validate_scope(_doc(), _scope(targets=[{"question_no": 1, "part": "short"}, {"question_no": 3, "part": "short"}]))
+    issue = QaIssue(question_no=1, part="detail", kind="style", message="m", section=0)
+    assert in_scope(issue.model_copy(update={"section": 1}), scope) and not in_scope(issue, scope)
+    assert in_scope(issue.model_copy(update={"question_no": 2}), scope)
+    assert in_scope(issue.model_copy(update={"question_no": 2, "part": "short", "kind": "inconsistent"}), scope)
+    assert not in_scope(issue.model_copy(update={"question_no": 2, "part": "short"}), scope)
+    base = ai_from_document(_doc(), _input())
+    written = base.model_copy(deep=True)
+    written.questions[0].short[0].paragraphs[0].text = "短"
+    written.questions[0].detail[0].paragraphs[0].text = "不該改"
+    written.questions[0].detail[1].paragraphs[0].text = "詳"
+    written.questions[1].detail[0].paragraphs[0].text = "二詳"
+    written.questions[1].short[0].paragraphs[0].text = "不該改二"
+    restored = restore_out_of_scope(base, written, scope)
+    assert restored.questions[0].short[0].paragraphs[0].text == "短"
+    assert restored.questions[0].detail[0] == base.questions[0].detail[0]
+    assert restored.questions[0].detail[1].paragraphs[0].text == "詳"
+    assert restored.questions[1].detail[0].paragraphs[0].text == "二詳"
+    assert restored.questions[1].short == base.questions[1].short
+    revised = build_revised_document(_doc(), _input(), restored, scope)
+    assert revised.questions[0].short[0].paragraphs[0].text == "短"
+    assert revised.questions[0].detail[0] == _doc().questions[0].detail[0]
+    assert revised.questions[1].detail[0].paragraphs[0].text == "二詳"
+
+
 def test_revision_note_is_short():
     assert revision_note("  改得\n肯定  一點 ") == "改得 肯定 一點"
     assert len(revision_note("字" * 300)) == 100
