@@ -55,15 +55,18 @@ MAX_QUESTIONS = 50
 MAX_CANDIDATES_PER_QUESTION = 6
 MAX_QUERIES_PER_QUESTION = 4
 SEARCH_HITS_PER_QUERY = 10
+MAX_REASON_CHARS = 60
 
 TOOL_SET_QUESTIONS = "set_questions"
 TOOL_SUGGEST_DOCUMENTS = "suggest_documents"
+TOOL_DESCRIBE_DOCUMENTS = "describe_documents"
 TOOL_RECORD_EVIDENCE = "record_evidence"
 TOOL_PROPOSE_OUTLINE = "propose_outline"
 TOOL_REVISE_DOCUMENT = "revise_document"
 SKILL_TOOL_LABELS = {
     TOOL_SET_QUESTIONS: "整理題目清單",
     TOOL_SUGGEST_DOCUMENTS: "尋找可能有用的資料",
+    TOOL_DESCRIBE_DOCUMENTS: "整理資料說明",
     TOOL_RECORD_EVIDENCE: "記錄整理結果",
     TOOL_PROPOSE_OUTLINE: "擬定答題大綱",
     TOOL_REVISE_DOCUMENT: "修改文件的一段",
@@ -114,6 +117,11 @@ class ToolQuestion(BaseModel):
 class QuestionQueries(BaseModel):
     question_no: int
     queries: list[str]
+
+
+class DocumentReason(BaseModel):
+    ref: str
+    reason: str
 
 
 _CONTACT_PERSON = re.compile(r"(?:承\s*辦\s*人|聯\s*絡\s*人)\s*[:：]\s*[^\s，,。；;：:]{1,10}")
@@ -542,9 +550,20 @@ def build_tools(
     search: SearchFn,
     emit: EmitFn,
     tool_labels: dict[str, str],
+    finalizers: list[Callable[[], None]] | None = None,
 ) -> list[FunctionTool]:
     repository = runtime.repository
     session_id = runtime.session_id
+    # Suggested documents wait here until the model describes them (or the run ends).
+    pending: dict[str, Any] = {}
+
+    def flush_documents() -> None:
+        card = pending.pop("card", None)
+        if card is not None:
+            emit("documents", card)
+
+    if finalizers is not None:
+        finalizers.append(flush_documents)
 
     async def load() -> ChatQaWorkspace:
         stored = await repository.get_qa_workspace(session_id)
@@ -598,8 +617,11 @@ def build_tools(
             cleaned = [item.strip() for item in entry.queries if item.strip()]
             by_question.setdefault(entry.question_no, []).extend(cleaned)
         attached_ids = {item.id for item in attachments}
+        flush_documents()
         card_items: list[dict[str, Any]] = []
         lines: list[str] = []
+        refs: dict[str, str] = {}
+        by_ref: dict[str, list[dict[str, Any]]] = {}
         for question in wanted:
             terms = list(dict.fromkeys(by_question.get(question["no"], [])))[:MAX_QUERIES_PER_QUESTION]
             terms = terms or [question["text"]]
@@ -616,11 +638,43 @@ def build_tools(
             card_items.append(
                 {"question_no": question["no"], "question_text": question["text"], "candidates": candidates}
             )
-            names = "、".join(f"【{c['name']}】" for c in candidates) or "（沒有找到相關資料）"
-            lines.append(f"第 {question['no']} 題：{names}")
-        emit("documents", {"items": card_items, "confirmed": bool((workspace.documents or {}).get("confirmed"))})
+            entries = []
+            for candidate in candidates:
+                ref = refs.setdefault(candidate["id"], f"D{len(refs) + 1}")
+                by_ref.setdefault(ref, []).append(candidate)
+                entries.append(f"  {ref}【{candidate['name']}】{candidate['snippet']}")
+            lines.append(f"第 {question['no']} 題：" + ("\n" + "\n".join(entries) if entries else "（沒有找到相關資料）"))
+        pending["card"] = {"items": card_items, "confirmed": bool((workspace.documents or {}).get("confirmed"))}
+        pending["by_ref"] = by_ref
         tool_labels[ctx.tool_call_id] = f"為 {len(wanted)} 題找資料"
-        return "\n".join(lines) + "\n資料挑選卡片已顯示；請使用者勾選、上傳並確認。"
+        return "\n".join(lines) + "\n資料挑選卡片尚未顯示；請接著呼叫 describe_documents，用編號（如 D1）為每份資料寫一句說明。"
+
+    async def describe_documents(ctx: ToolContext, items: list[DocumentReason]) -> str:
+        """Attach a one-line plain-language reason to each suggested document and show the selection card.
+
+        Args:
+            items: One entry per document: ref is its short code from suggest_documents (such as D1);
+                reason says what the document is and why it helps the question, based only on its name
+                and snippet (no invented numbers), within about 60 characters.
+        """
+
+        by_ref: dict[str, list[dict[str, Any]]] = pending.get("by_ref", {})
+        described = 0
+        for item in items:
+            reason = item.reason.strip()[:MAX_REASON_CHARS]
+            targets = by_ref.get(item.ref.strip().upper())
+            if not reason or not targets:
+                continue
+            for candidate in targets:
+                candidate["reason"] = reason
+            described += 1
+        if "card" not in pending:
+            tool_labels[ctx.tool_call_id] = "沒有待說明的資料"
+            return "目前沒有待說明的資料，請先呼叫 suggest_documents。"
+        flush_documents()
+        pending.pop("by_ref", None)
+        tool_labels[ctx.tool_call_id] = f"說明 {described} 份資料"
+        return "資料挑選卡片已顯示；請使用者勾選、上傳並確認。"
 
     async def record_evidence(ctx: ToolContext, question_no: int, items: list[EvidenceItemInput]) -> str:
         """Record organised evidence for one question. Every item needs its source and the supporting quote.
@@ -721,6 +775,10 @@ def build_tools(
     descriptions = {
         TOOL_SET_QUESTIONS: ("set_questions", set_questions, "把使用者要準備的題目整理成清單（會取代舊清單），並顯示題目清單卡片。"),
         TOOL_SUGGEST_DOCUMENTS: ("suggest_documents", suggest_documents, "針對每一題搜尋知識庫，列出可能有用的資料供使用者勾選；不會自動附加。"),
+        TOOL_DESCRIBE_DOCUMENTS: (
+            "describe_documents", describe_documents,
+            "為 suggest_documents 列出的每份資料寫一句白話說明（是什麼資料、為何對該題有幫助），並顯示資料挑選卡片。",
+        ),
         TOOL_RECORD_EVIDENCE: ("record_evidence", record_evidence, "記錄某一題整理出的數據、政策目的、辦理現況、爭議與後續工作，每項都要附來源文件與原文。"),
         TOOL_PROPOSE_OUTLINE: ("propose_outline", propose_outline, "提出某一題的簡答與詳答大綱，讓使用者確認。"),
         TOOL_REVISE_DOCUMENT: (
@@ -740,5 +798,5 @@ __all__ = [name for name in dir() if not name.startswith("_") and name.isupper()
     "QaError", "SkillRuntime", "QuestionEdit", "EvidenceItemInput", "DetailSection", "OutlineInput",
     "apply_questions", "confirm_documents", "apply_evidence", "apply_outline", "confirm_outline",
     "confirm_all_outlines", "recompute_stage", "to_read", "render_context", "build_tools",
-    "new_workspace", "clone", "clean_snippet", "merge_hits", "QuestionQueries", "load_instructions", "usable_attachments",
+    "new_workspace", "clone", "clean_snippet", "merge_hits", "QuestionQueries", "DocumentReason", "load_instructions", "usable_attachments",
 ]

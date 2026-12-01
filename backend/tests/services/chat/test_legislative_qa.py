@@ -71,8 +71,10 @@ class Harness:
             self.revisions.append(args)
 
         runtime = qa.SkillRuntime(skill=qa.SKILL_ID, session_id=self.session_id, repository=self.repository, revise=revise)
+        self.finalizers: list = []
         tools = qa.build_tools(
             runtime, self.attachments, search, lambda kind, data: self.cards.append((kind, data)), self.labels,
+            self.finalizers,
         )
         self.tools = {tool.name: tool for tool in tools}
 
@@ -133,6 +135,9 @@ async def test_suggest_documents_needs_confirmed_questions_and_never_attaches():
     await harness.repository.save_qa_workspace(workspace)
     harness.cards.clear()
     result = await harness.call("suggest_documents", {"question_nos": [2]})
+    assert harness.cards == []
+    for finalize in harness.finalizers:
+        finalize()
 
     assert harness.queries == ["藥價調整進度？"]
     kind, data = harness.cards[0]
@@ -140,8 +145,47 @@ async def test_suggest_documents_needs_confirmed_questions_and_never_attaches():
     candidates = data["items"][0]["candidates"]
     assert [(c["name"], c["attached"]) for c in candidates] == [("新文件", False), ("已附加文件", True)]
     assert candidates[0]["id"] == str(new_id) and len(candidates[0]["snippet"]) == 200
-    assert str(new_id) not in result and "【新文件】" in result
+    assert str(new_id) not in result and "【新文件】" in result and "D1" in result
+    assert "reason" not in candidates[0]
+    for finalize in harness.finalizers:
+        finalize()
+    assert len(harness.cards) == 1
     assert harness.repository.document_links == {}
+
+
+@pytest.mark.asyncio
+async def test_describe_documents_attaches_reasons_and_emits_one_card():
+    new_id = uuid4()
+    harness = Harness(hits=[{"document_id": new_id, "name": "新文件", "snippet": "970,172,731"}])
+    await _confirmed(harness, docs=False)
+    harness.cards.clear()
+    suggested = await harness.call("suggest_documents", {"question_nos": []})
+    assert str(new_id) not in suggested and "D1【新文件】970,172,731" in suggested and harness.cards == []
+    result = await harness.call("describe_documents", {"items": [
+        {"ref": "d1", "reason": "  " + "點值表" * 30}, {"ref": "D9", "reason": "不存在"},
+    ]})
+    assert str(new_id) not in result
+    assert len(harness.cards) == 1 and harness.cards[0][0] == "documents"
+    for item in harness.cards[0][1]["items"]:
+        assert item["candidates"][0]["reason"] == ("點值表" * 30)[:60]
+    for finalize in harness.finalizers:
+        finalize()
+    assert len(harness.cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_pending_documents_card_is_emitted_once_without_reasons_at_end_of_run():
+    harness = Harness(hits=[{"document_id": uuid4(), "name": "新文件", "snippet": "內容"}])
+    await _confirmed(harness, docs=False)
+    harness.cards.clear()
+    await harness.call("suggest_documents", {"question_nos": [1]})
+    await harness.call("suggest_documents", {"question_nos": [2]})  # earlier pending card goes out first
+    assert len(harness.cards) == 1
+    for finalize in harness.finalizers:
+        finalize()
+        finalize()
+    assert len(harness.cards) == 2
+    assert all("reason" not in c for _, d in harness.cards for i in d["items"] for c in i["candidates"])
 
 
 def test_clean_snippet_strips_contact_details():
@@ -179,6 +223,8 @@ async def test_suggest_documents_runs_every_query_merges_and_caps():
     await harness.call("suggest_documents", {
         "question_nos": [2], "queries": [{"question_no": 2, "queries": ["q1", " q2 ", "q1", ""]}],
     })
+    for finalize in harness.finalizers:
+        finalize()
     assert sorted(harness.queries) == ["q1", "q2"]
     candidates = harness.cards[0][1]["items"][0]["candidates"]
     assert [c["name"] for c in candidates] == ["文件0", "文件1", "文件2", "文件3", "文件4", "文件5"]
@@ -380,8 +426,8 @@ async def test_skill_tools_instructions_and_workspace_context_only_in_skill_mode
     )]
     agent, items = runner.calls[-1]
     assert {t.name for t in agent.tools} == {
-        "search_knowledge_base", "read_attachment", "find_in_attachment", "set_questions", "suggest_documents", "record_evidence",
-        "propose_outline", "revise_document",
+        "search_knowledge_base", "read_attachment", "find_in_attachment", "set_questions", "suggest_documents", "describe_documents",
+        "record_evidence", "propose_outline", "revise_document",
     }
     assert agent.instructions.startswith(BASE_INSTRUCTIONS) and "立院QA" in agent.instructions
     assert "民國年" in agent.instructions

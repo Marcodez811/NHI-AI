@@ -22,7 +22,7 @@ import asyncio
 import base64
 import json
 import re
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
@@ -798,6 +798,7 @@ class AgentsSdkChatEngine:
         ]
         instructions = BASE_INSTRUCTIONS
         pending_cards: list[ChatEvent] = []
+        card_finalizers: list[Callable[[], None]] = []
         if skill is not None:
             instructions = f"{BASE_INSTRUCTIONS}\n\n{qa_skill.load_instructions()}"
             tools.extend(qa_skill.build_tools(
@@ -806,6 +807,7 @@ class AgentsSdkChatEngine:
                 self._search_documents,
                 lambda kind, data: pending_cards.append(ChatEvent("skill_card", {"kind": kind, "data": data})),
                 tool_labels,
+                card_finalizers,
             ))
         agent = Agent(
             name="健保署 AI 助理",
@@ -845,12 +847,19 @@ class AgentsSdkChatEngine:
             for event_type, stream in (("reasoning_delta", reasoning_stream), ("text_delta", text_stream)):
                 if safe := stream.feed("", final=True):
                     yield ChatEvent(event_type, {"text": safe})
+            # Documents found before the failure still reach the user as a card.
+            for finalize in card_finalizers:
+                finalize()
+            while pending_cards:
+                yield pending_cards.pop(0)
             yield ChatEvent("error", {"code": "chat_unavailable", "message": "對話服務暫時無法使用，請稍後再試。"})
             return
 
         for event_type, stream in (("reasoning_delta", reasoning_stream), ("text_delta", text_stream)):
             if safe := stream.feed("", final=True):
                 yield ChatEvent(event_type, {"text": safe})
+        for finalize in card_finalizers:
+            finalize()
         while pending_cards:
             yield pending_cards.pop(0)
         yield ChatEvent("sources", {"sources": _dedupe_sources(collected_sources)})

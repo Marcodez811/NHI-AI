@@ -166,7 +166,7 @@ describe("documents card", () => {
             items: [{
                 question_no: 1, question_text: "請說明A",
                 candidates: [
-                    { id: "doc-1", name: "資料甲.pdf", snippet: "摘要甲", attached: false },
+                    { id: "doc-1", name: "資料甲.pdf", snippet: "摘要甲", reason: "甲的白話說明", attached: false },
                     { id: "doc-2", name: "資料乙.pdf", snippet: "摘要乙", attached: true },
                 ],
             }],
@@ -175,6 +175,15 @@ describe("documents card", () => {
     const attachment = (id: string, name: string) => ({
         id, display_name: name, mime_type: "application/pdf", kind: "document" as const, size_bytes: 1,
         status: "ready" as const, error: null, text_chars: 1, created_at: "", source: "knowledge_base" as const,
+    });
+
+    it("shows the reason with the raw snippet behind a toggle, and the snippet alone without a reason", async () => {
+        render(<ChatMessageList messages={[turn([card])]} qa={controller()} />);
+        expect(screen.getByText("甲的白話說明")).toBeInTheDocument();
+        expect(screen.getByText("原文片段")).toBeInTheDocument();
+        expect(screen.getAllByText("原文片段")).toHaveLength(1);
+        expect(screen.getByText("摘要甲").closest("details")).not.toBeNull();
+        expect(screen.getByText("摘要乙").closest("details")).toBeNull();
     });
 
     it("ticks a candidate through the link call and confirms the kept attachments", async () => {

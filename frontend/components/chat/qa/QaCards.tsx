@@ -191,6 +191,34 @@ function QuestionsCard({ data, live, readOnly, qa }: {
 
 // ---------------------------------------------------------------- documents
 
+/** Name, shared-question note, the model's reason, and the raw snippet (behind a toggle once a reason exists). */
+function CandidateText({ candidate, otherQuestions }: {
+    candidate: QaDocumentsCardData["items"][number]["candidates"][number]; otherQuestions: number[];
+}) {
+    const snippet = !candidate.snippet ? null : candidate.reason ? (
+        <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">原文片段</summary>
+            <span className="block break-words">{candidate.snippet}</span>
+        </details>
+    ) : (
+        <span className="line-clamp-2 break-words text-xs text-muted-foreground">{candidate.snippet}</span>
+    );
+    return (
+        <span className="min-w-0">
+            <span className="block break-words font-medium">{candidate.name}</span>
+            {otherQuestions.length > 0 && (
+                <span data-shared-document="true" className="block text-xs text-muted-foreground">
+                    同一份資料，也出現在第 {otherQuestions.join("、")} 題（勾選會同時套用）
+                </span>
+            )}
+            {candidate.reason && (
+                <span data-document-reason="true" className="block break-words text-sm text-muted-foreground">{candidate.reason}</span>
+            )}
+            {snippet}
+        </span>
+    );
+}
+
 function DocumentsCard({ data, live, readOnly, qa, onUploadFiles }: {
     data: QaDocumentsCardData; live: QaWorkspace | null; readOnly: boolean; qa: QaController;
     onUploadFiles?: (files: File[]) => Promise<unknown> | void;
@@ -219,17 +247,8 @@ function DocumentsCard({ data, live, readOnly, qa, onUploadFiles }: {
                                     disabled={readOnly || confirmed || busy}
                                     onCheckedChange={(next) => void run(() => qa.toggleDocument(candidate.id, Boolean(next)))}
                                     className="mt-0.5" />
-                                <span className="min-w-0">
-                                    <span className="block break-words font-medium">{candidate.name}</span>
-                                    {(questionsOf.get(candidate.id) ?? []).length > 1 && (
-                                        <span data-shared-document="true" className="block text-xs text-muted-foreground">
-                                            同一份資料，也出現在第 {(questionsOf.get(candidate.id) ?? []).filter((no) => no !== item.question_no).join("、")} 題（勾選會同時套用）
-                                        </span>
-                                    )}
-                                    {candidate.snippet && (
-                                        <span className="line-clamp-2 break-words text-xs text-muted-foreground">{candidate.snippet}</span>
-                                    )}
-                                </span>
+                                <CandidateText candidate={candidate}
+                                    otherQuestions={(questionsOf.get(candidate.id) ?? []).filter((no) => no !== item.question_no)} />
                             </div>
                         );
                     })}

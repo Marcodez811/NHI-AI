@@ -176,7 +176,7 @@ export interface QaDocumentsCardData {
     items: Array<{
         question_no: number;
         question_text: string;
-        candidates: Array<{ id: string; name: string; snippet: string; attached: boolean }>;
+        candidates: Array<{ id: string; name: string; snippet: string; reason?: string; attached: boolean }>;
     }>;
     confirmed: boolean;
 }
