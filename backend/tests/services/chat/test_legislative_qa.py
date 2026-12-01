@@ -313,7 +313,7 @@ def test_render_context_is_compact_and_has_no_ids():
     qa.apply_questions(workspace, [qa.QuestionEdit(text="甲題", note="備")], confirmed=True)
     qa.confirm_documents(workspace, [attached], [attached.id])
     qa.apply_evidence(
-        workspace, 1, [qa.EvidenceItemInput(field="figures", text="100億", source_name="文件甲", quote="一百億")], [attached],
+        workspace, 1, [qa.EvidenceItemInput(field="figures", text="100億", source_name="文件甲", quote="共100億元")], [attached],
     )
     qa.apply_outline(workspace, 1, qa.OutlineInput(short=["要點"]))
     text = qa.render_context(workspace)
@@ -486,3 +486,55 @@ def test_context_mentions_ai_versions_so_the_model_can_offer_revisions():
     assert "revise_document" not in qa.render_context(workspace)
     workspace.versions = [{"kind": "ai", "artifact_id": "a"}, {"kind": "outline", "artifact_id": "b"}]
     assert "1 個 AI 撰寫的版本" in qa.render_context(workspace) and "revise_document" in qa.render_context(workspace)
+
+
+# ── Numbers must come from the quote ────────────────────────────────────────
+
+
+def _evidence_workspace():
+    attached = _attachment("文件甲")
+    workspace = qa.new_workspace(uuid4())
+    qa.apply_questions(workspace, [qa.QuestionEdit(text="急診加成？")], confirmed=True)
+    qa.confirm_documents(workspace, [attached], [attached.id])
+    return workspace, attached
+
+
+def _item(text, quote):
+    return qa.EvidenceItemInput(field="figures", text=text, source_name="文件甲", quote=quote)
+
+
+def test_evidence_rejects_numbers_missing_from_its_quote_and_records_nothing():
+    workspace, attached = _evidence_workspace()
+    with pytest.raises(qa.QaError) as error:
+        qa.apply_evidence(
+            workspace, 1, [_item("加計10%至50%", "依急救責任醫院分級加計..."), _item("100億", "預算100億元")], [attached]
+        )
+    assert error.value.code == "qa_evidence_numbers"
+    assert "第 1 項摘要中的數字 10、50 沒有出現在該項的原文引述中" in error.value.message
+    assert "第 2 項" not in error.value.message and workspace.evidence == {}
+
+
+def test_evidence_accepts_numbers_in_quote_including_fullwidth_and_scaled_units():
+    workspace, attached = _evidence_workspace()
+    qa.apply_evidence(
+        workspace, 1, [_item("加計10%至50%", "重度級加計５０％、一般級加計１０％"), _item("預算約1億元", "編列約 1 億元")], [attached]
+    )
+    assert len(workspace.evidence["1"]["figures"]) == 2
+
+
+def test_outline_rejects_numbers_not_in_any_recorded_quote():
+    workspace, attached = _evidence_workspace()
+    qa.apply_evidence(workspace, 1, [_item("加計50%", "重度級加計50%")], [attached])
+    with pytest.raises(qa.QaError) as error:
+        qa.apply_outline(workspace, 1, qa.OutlineInput(short=["加計10%至50%"]), check_numbers=True)
+    assert error.value.code == "qa_outline_numbers" and "10" in error.value.message and "50" not in error.value.message.split("數字")[1].split("沒有")[0]
+    assert workspace.outline == {}
+    qa.apply_outline(workspace, 1, qa.OutlineInput(short=["重度級加計50%"]), check_numbers=True)
+    assert "1" in workspace.outline
+
+
+def test_a_person_editing_the_outline_is_not_blocked_by_the_number_check():
+    workspace, attached = _evidence_workspace()
+    qa.apply_evidence(workspace, 1, [_item("加計50%", "重度級加計50%")], [attached])
+    qa.apply_outline(workspace, 1, qa.OutlineInput(short=["加計10%至50%"]), confirmed=True)
+    assert workspace.outline["1"]["confirmed"] is True

@@ -300,6 +300,26 @@ def allowed_sources(
     return {item.display_name: item for item in candidates}
 
 
+def _numeric():
+    from app.services.legislative_qa import numeric  # lazy: numeric -> document imports this module
+
+    return numeric
+
+
+def _question_calendar(workspace: ChatQaWorkspace, question_no: int, extra: list[str] | None = None) -> set[tuple[Any, str | None]]:
+    """Years, months and days the question (and its outline) states, so they need no quote."""
+
+    texts = [str(_question(workspace, question_no)["text"]), *(extra or [])]
+    return _numeric().context_calendar_values(texts)
+
+
+def _outline_lines(outline: dict[str, Any]) -> list[str]:
+    lines = list(outline["short"])
+    for section in outline["detail"]:
+        lines += [section["title"], *section["points"]]
+    return lines
+
+
 def apply_evidence(
     workspace: ChatQaWorkspace,
     question_no: int,
@@ -325,6 +345,19 @@ def apply_evidence(
             )
     if problems:
         raise QaError("qa_evidence_rejected", "；".join(dict.fromkeys(problems)) + "。整批未記錄。")
+    allowed = _question_calendar(workspace, question_no, _outline_lines(workspace.outline.get(str(question_no)) or {"short": [], "detail": []}))
+    numeric = _numeric()
+    bare = []
+    for number, item in enumerate(items, 1):
+        missing = numeric.unsupported_numbers(item.text.strip(), numeric.evidence_values([item.quote.strip()]) | allowed)
+        if missing:
+            bare.append(f"第 {number} 項摘要中的數字 {'、'.join(missing[:6])}")
+    if bare:
+        raise QaError(
+            "qa_evidence_numbers",
+            "；".join(bare) + " 沒有出現在該項的原文引述中。請把含有這些數字的原文段落完整放進 quote（不要用…省略），"
+            "或從摘要刪除這些數字後再記錄。整批未記錄。",
+        )
     entry = {field: [] for field in EVIDENCE_FIELDS}
     entry.update(workspace.evidence.get(str(question_no), {}))
     entry.update(grouped)  # fields present in this call are replaced, the rest are kept
@@ -357,10 +390,26 @@ def _clean_outline(workspace: ChatQaWorkspace, outline: OutlineInput) -> dict[st
 
 
 def apply_outline(
-    workspace: ChatQaWorkspace, question_no: int, outline: OutlineInput, *, confirmed: bool = False
+    workspace: ChatQaWorkspace, question_no: int, outline: OutlineInput, *, confirmed: bool = False,
+    check_numbers: bool = False,
 ) -> ChatQaWorkspace:
+    """``check_numbers`` is for the model's proposals only; a person editing the outline is not second-guessed."""
+
     _question(workspace, question_no)
     entry = _clean_outline(workspace, outline)
+    bare: list[str] = []
+    if check_numbers:
+        lines = _outline_lines(entry)
+        quotes = [item["quote"] for items in workspace.evidence.get(str(question_no), {}).values() for item in items]
+        numeric = _numeric()
+        supported = numeric.evidence_values(quotes) | _question_calendar(workspace, question_no, lines)
+        bare = [f"「{line[:30]}」的數字 {'、'.join(missing[:6])}" for line in lines if (missing := numeric.unsupported_numbers(line, supported))]
+    if bare:
+        raise QaError(
+            "qa_outline_numbers",
+            "大綱中" + "；".join(bare[:5]) + " 沒有出現在這一題已記錄資料的原文引述中。"
+            "請先用 record_evidence 記錄 quote 含有這些數字的資料，或把這些數字從大綱刪除。大綱未記錄。",
+        )
     entry["confirmed"] = confirmed
     workspace.outline[str(question_no)] = entry
     return workspace
@@ -589,7 +638,9 @@ def build_tools(
         try:
             apply_evidence(workspace, question_no, items, attachments)
         except QaError as error:
-            tool_labels[ctx.tool_call_id] = "未記錄：" + error.message[:40]
+            tool_labels[ctx.tool_call_id] = (
+                "資料數字未附原文，重新整理" if error.code == "qa_evidence_numbers" else "未記錄：" + error.message[:40]
+            )
             return error.message
         await save(workspace)
         emit("evidence", evidence_card(workspace, question_no)["data"])
@@ -624,9 +675,12 @@ def build_tools(
                 workspace,
                 question_no,
                 OutlineInput(short=short, detail=detail, dispute_requested=dispute_requested, notes=notes or []),
+                check_numbers=True,
             )
         except QaError as error:
-            tool_labels[ctx.tool_call_id] = "未記錄：" + error.message[:40]
+            tool_labels[ctx.tool_call_id] = (
+                "大綱數字缺原文，重新調整" if error.code == "qa_outline_numbers" else "未記錄：" + error.message[:40]
+            )
             return error.message
         await save(workspace)
         emit("outline", outline_card(workspace, question_no)["data"])
