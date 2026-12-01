@@ -527,7 +527,7 @@ function DocumentExport({ versions, qa }: { versions: QaVersion[]; qa: QaControl
     const { running, phase, error: failure } = qa.generation;
     return (
         <section data-qa-card="document" aria-label="Word 文件"
-            className="mt-3 flex min-w-0 flex-col gap-3 rounded-2xl border border-border bg-card p-3 text-sm sm:p-4">
+            className="-mt-7 flex min-w-0 flex-col gap-3 rounded-2xl border border-border bg-card p-3 text-sm sm:p-4">
             <div className="flex flex-col gap-0.5">
                 <h3 className="font-medium">Word 文件</h3>
                 <p className="text-xs text-muted-foreground">依已確認的答題架構撰寫簡答與詳答，並由第二個模型檢核數字與內容。</p>
@@ -559,8 +559,11 @@ function DocumentExport({ versions, qa }: { versions: QaVersion[]; qa: QaControl
     );
 }
 
-/** The Word export card, shown once every outline is confirmed (and while the AI writer runs). */
-function ExportSlot({ live, qa }: { live: QaWorkspace | null; qa: QaController }) {
+/**
+ * The Word export card, shown once every outline is confirmed (and while the AI writer runs).
+ * The message list draws it after the last message, so it sits below the reply that points to it.
+ */
+export function ExportSlot({ live, qa }: { live: QaWorkspace | null; qa: QaController }) {
     if (live?.stage !== "ready" && live?.stage !== "generating") return null;
     return <DocumentExport versions={live.versions ?? []} qa={qa} />;
 }
@@ -576,35 +579,32 @@ function OutlineCard({ data, live, readOnly, qa, showConfirmAll }: {
         && live!.questions.items.every((q) => live!.outline?.[String(q.no)]);
     const allConfirmed = allHave && live!.questions.items.every((q) => live!.outline[String(q.no)].confirmed);
     return (
-        <>
-            <CardShell kind="outline" readOnly={readOnly} badge={outline.confirmed ? <ConfirmedBadge /> : undefined}>
-                <div className="break-words text-xs font-medium text-muted-foreground">第 {no} 題　{data.question_text}</div>
-                {editing ? (
-                    <OutlineEditor no={no} outline={outline} qa={qa} onDone={() => setEditing(false)} />
-                ) : (
-                    <OutlineView outline={outline} />
-                )}
-                {!readOnly && !editing && (
-                    <div className="flex flex-wrap gap-2">
-                        {!outline.confirmed && (
-                            <Button type="button" size="sm" disabled={busy}
-                                onClick={() => void run(() => qa.confirmOutline(no))}>
-                                確認
-                            </Button>
-                        )}
-                        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>修改</Button>
-                        {showConfirmAll && allHave && !allConfirmed && (
-                            <Button type="button" variant="secondary" size="sm" disabled={busy}
-                                onClick={() => void run(() => qa.confirmAllOutlines())}>
-                                全部確認
-                            </Button>
-                        )}
-                    </div>
-                )}
-                <ErrorLine message={error} />
-            </CardShell>
-            {!readOnly && showConfirmAll && <ExportSlot live={live} qa={qa} />}
-        </>
+        <CardShell kind="outline" readOnly={readOnly} badge={outline.confirmed ? <ConfirmedBadge /> : undefined}>
+            <div className="break-words text-xs font-medium text-muted-foreground">第 {no} 題　{data.question_text}</div>
+            {editing ? (
+                <OutlineEditor no={no} outline={outline} qa={qa} onDone={() => setEditing(false)} />
+            ) : (
+                <OutlineView outline={outline} />
+            )}
+            {!readOnly && !editing && (
+                <div className="flex flex-wrap gap-2">
+                    {!outline.confirmed && (
+                        <Button type="button" size="sm" disabled={busy}
+                            onClick={() => void run(() => qa.confirmOutline(no))}>
+                            確認
+                        </Button>
+                    )}
+                    <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>修改</Button>
+                    {showConfirmAll && allHave && !allConfirmed && (
+                        <Button type="button" variant="secondary" size="sm" disabled={busy}
+                            onClick={() => void run(() => qa.confirmAllOutlines())}>
+                            全部確認
+                        </Button>
+                    )}
+                </div>
+            )}
+            <ErrorLine message={error} />
+        </CardShell>
     );
 }
 

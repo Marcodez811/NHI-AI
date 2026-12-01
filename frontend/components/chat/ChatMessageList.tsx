@@ -6,7 +6,7 @@ import { MessageResponse } from "../ai-elements/message";
 import { Badge } from "../ui/badge";
 import { chatAttachmentContentUrl, type ChatAttachment } from "../../lib/api/chat";
 import type { ChatTurn, ToolStep, TraceItem } from "../../lib/hooks/useChatSession";
-import { QaCardView, qaCardKey } from "./qa/QaCards";
+import { ExportSlot, QaCardView, qaCardKey } from "./qa/QaCards";
 import type { QaController } from "./qa/QaCards";
 
 const TOOL_NAMES: Record<string, { action: string; unit: string }> = {
@@ -220,6 +220,8 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
                     )}
                 </Fragment>
             ))}
+            {/* The current Word export step, below the newest reply rather than inside an earlier turn. */}
+            {qa && newestOutline && <ExportSlot live={qa.workspace} qa={qa} />}
         </div>
     );
 }

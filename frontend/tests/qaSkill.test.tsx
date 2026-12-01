@@ -319,6 +319,16 @@ describe("outline card", () => {
         expect(screen.queryByText("第一個說法沒有依據")).not.toBeInTheDocument();
     });
 
+    it("draws the Word card once, below the newest reply rather than under the outline card's turn", () => {
+        const ws = workspace({ stage: "ready", outline: { "1": outline(true) } });
+        const reply = { ...turn([], "a2"), content: "請按下產生 Word 文件" };
+        render(<ChatMessageList messages={[turn([card(1)]), reply]} qa={controller({}, ws)} />);
+        const exportCard = screen.getByRole("region", { name: "Word 文件" });
+        const replyText = screen.getByText("請按下產生 Word 文件");
+        expect(replyText.compareDocumentPosition(exportCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getAllByRole("region", { name: "Word 文件" })).toHaveLength(1);
+    });
+
     it("shows a quiet pass for a clean check and nothing for unchecked or outline versions", () => {
         const versions = [
             { artifact_id: "a3", title: "乾淨", created_at: "", download_url: "/x", kind: "ai" as const, checked: true, issues: [] },
