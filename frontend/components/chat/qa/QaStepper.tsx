@@ -28,7 +28,7 @@ export function QaStepper({ stage }: { stage: QaStage }) {
         <nav
             aria-label="立院QA 進度"
             data-slot="qa-stepper"
-            className="sticky top-0 z-10 -mx-4 overflow-x-auto bg-background/95 px-4 py-2 backdrop-blur sm:mx-0 sm:px-0"
+            className="sticky top-0 z-10 -mx-4 mb-6 overflow-x-auto bg-background/95 px-4 py-2 backdrop-blur sm:mx-0 sm:px-0"
         >
             <ol className="flex w-max min-w-full items-center gap-1 text-xs">
                 {STEPS.map((step, index) => {
