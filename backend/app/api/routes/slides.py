@@ -569,6 +569,7 @@ async def send_slide_job_outline_message(
     request: OutlineMessageRequest,
     outline_repository: Annotated[SlideOutlineRepository, Depends(get_slide_outline_repository)],
     planner: Annotated[PlannerConversationService, Depends(get_planner_conversation_service)],
+    slide_repository: Annotated[SlideJobRepository, Depends(get_slide_job_repository)] = None,
 ) -> StreamingResponse:
     """Continue the outline conversation and persist the resulting revision.
 
@@ -576,6 +577,13 @@ async def send_slide_job_outline_message(
     ``_stream_with_heartbeat`` is the same helper, not a reimplementation --
     so the frontend parses both endpoints' events identically.
     """
+
+    if slide_repository is not None:
+        durable = await slide_repository.get(job_id)
+        if durable is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slide job was not found.")
+        if durable.status != JobStatus.AWAITING_INPUT.value:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Outline is not awaiting approval.")
 
     latest = await outline_repository.get_latest(job_id)
     if latest is None:
@@ -621,6 +629,16 @@ async def approve_slide_job_outline(
         durable = await slide_repository.get(job_id)
         if durable is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slide job was not found.")
+        if durable.status != JobStatus.AWAITING_INPUT.value:
+            existing = await outline_repository.get_revision(job_id, request.expected_revision)
+            if existing is not None and existing.approved_at is not None:
+                return ApproveOutlineResponse(
+                    job_id=job_id,
+                    status=JobStatus(durable.status),
+                    phase=_safe_phase(durable.phase, status=JobStatus(durable.status), stage=durable.stage),
+                    approved_revision=existing.revision,
+                )
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Outline is not awaiting approval.")
 
     try:
         approved = await outline_repository.approve(job_id, expected_revision=request.expected_revision)

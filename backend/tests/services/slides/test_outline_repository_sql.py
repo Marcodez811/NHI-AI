@@ -174,3 +174,21 @@ async def test_sql_repository_enforces_unique_job_and_revision(tmp_path):
         session.add(SlideOutlineRevision(job_id=job_id, revision=1, outline={}, session_id="session-2"))
         with pytest.raises(IntegrityError):
             session.commit()
+
+
+@pytest.mark.asyncio
+async def test_sql_create_next_revision_refuses_after_approval(tmp_path):
+    engine = _migrated_engine(tmp_path)
+    job_id = uuid4()
+    with Session(engine) as session:
+        session.add(_slide_job(job_id))
+        session.commit()
+
+    with Session(engine) as session:
+        repo = SQLModelSlideOutlineRepository(session)
+        await repo.create_next_revision(job_id, make_outline(), session_id="session-1")
+        await repo.approve(job_id, expected_revision=1)
+        with pytest.raises(OutlineAlreadyApprovedError):
+            await repo.create_next_revision(job_id, make_outline("Late edit"), session_id="session-1")
+        latest = await repo.get_latest(job_id)
+        assert latest is not None and latest.revision == 1

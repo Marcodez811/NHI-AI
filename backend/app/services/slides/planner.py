@@ -31,7 +31,12 @@ from app.services.agentic.runner import CodexAgentRunner, CodexRunner, WorkflowE
 from app.services.agentic.sdk_runner import AgentsSdkRunner
 from app.services.slides.adapter import slides_adapter
 from app.services.slides.evidence import EvidenceError, build_planner_evidence_block, validate_outline_evidence_references
-from app.services.slides.outline_repository import SlideOutlineRepository, SlideOutlineRevision
+from app.services.slides.outline_repository import (
+    OutlineAlreadyApprovedError,
+    SlideOutlineRepository,
+    SlideOutlineRevision,
+    StaleOutlineRevisionError,
+)
 
 
 def _sse(event_type: str, payload: dict[str, object]) -> str:
@@ -208,7 +213,14 @@ class PlannerConversationService:
         except EvidenceError:
             yield _sse("error", {"code": "planner_invalid_evidence", "message": "大綱引用了不存在的佐證資料，請重新提出要求。"})
             return
-        revision = await outline_repository.create_next_revision(job_id, outline, session_id=latest.session_id)
+        try:
+            revision = await outline_repository.create_next_revision(job_id, outline, session_id=latest.session_id)
+        except OutlineAlreadyApprovedError:
+            yield _sse("error", {"code": "outline_already_approved", "message": "大綱已核准，無法再修改。"})
+            return
+        except StaleOutlineRevisionError:
+            yield _sse("error", {"code": "outline_revision_conflict", "message": "大綱已有更新的版本，請重新整理後再試。"})
+            return
         # Never forward the model's raw output to the chat. For a structured
         # outline it *is* the outline's JSON, evidence ids included, and users must
         # never see internal identifiers. The new revision is rendered from the

@@ -248,3 +248,49 @@ async def test_chat_reply_never_shows_the_raw_outline_or_evidence_ids(tmp_path, 
     assert "第 2 版" in reply
     assert evidence_id not in reply
     assert '"nodes"' not in reply
+
+
+@pytest.mark.asyncio
+async def test_chat_refuses_to_create_a_revision_after_approval(tmp_path, monkeypatch) -> None:
+    from app.models.slides import OutlineNode
+
+    monkeypatch.setattr(settings, "agent_planner_runner", "agents")
+    job_id = uuid4()
+    workspace = tmp_path / str(job_id)
+    _freeze_workspace_evidence(workspace)
+    evidence_id = json.loads((workspace / "work" / "evidence.json").read_text(encoding="utf-8"))["blocks"][0]["id"]
+    outline = SlideOutline(
+        title="Q3 policy briefing",
+        narrative="A grounded walkthrough.",
+        nodes=[
+            OutlineNode(
+                id="intro",
+                heading="Introduction",
+                intent="Frame the question.",
+                key_points=["Context", "Stakes"],
+                evidence_refs=[evidence_id],
+                emphasis="normal",
+                approx_slides=1,
+            )
+        ],
+        total_slides=1,
+    )
+    repository = InMemorySlideOutlineRepository()
+    await repository.create_next_revision(job_id, outline, session_id=str(job_id))
+    latest = await repository.get_latest(job_id)
+    await repository.approve(job_id, expected_revision=1)
+    service = PlannerConversationService(runner=OutlineReturningRunner(outline), jobs_root=tmp_path)
+
+    frames = [
+        frame
+        async for frame in service.continue_conversation(
+            job_id=job_id,
+            message="Tighten the introduction.",
+            latest=latest,
+            outline_repository=repository,
+        )
+    ]
+
+    assert any("outline_already_approved" in frame for frame in frames)
+    assert not any('"type": "done"' in frame for frame in frames)
+    assert (await repository.get_latest(job_id)).revision == 1

@@ -44,10 +44,11 @@ class SlideJobRepository(Protocol):
     async def list_recent(self, *, limit: int = 20) -> list[SlideJob]: ...
     async def claim(self, job_id: UUID, *, lease_token: str, lease_seconds: int = 300, allow_resume_from_awaiting_input: bool = False) -> tuple[SlideJob | None, bool]: ...
     async def update(self, job: SlideJob) -> SlideJob: ...
-    async def update_progress(self, job_id: UUID, *, phase: str, stage: str | None = None, message: str | None = None, lease_token: str | None = None) -> SlideJob | None: ...
+    async def update_progress(self, job_id: UUID, *, phase: str, stage: str | None = None, message: str | None = None, lease_token: str | None = None, lease_seconds: int | None = None) -> SlideJob | None: ...
     async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None) -> SlideJob | None: ...
     async def pause_for_outline_approval(self, job_id: UUID, *, message: str | None = None, lease_token: str | None = None) -> SlideJob | None: ...
     async def expire_awaiting_input(self, job_id: UUID, *, cutoff: datetime, error: str) -> SlideJob | None: ...
+    async def recover_stale_running(self, job_id: UUID, *, now: datetime, max_attempts: int = 3, stale_before: datetime) -> tuple[SlideJob | None, str]: ...
 
 
 class InMemorySlideJobRepository:
@@ -104,7 +105,7 @@ class InMemorySlideJobRepository:
         job.updated_at = now
         return job, True
 
-    async def update_progress(self, job_id: UUID, *, phase: str, stage: str | None = None, message: str | None = None, lease_token: str | None = None) -> SlideJob | None:
+    async def update_progress(self, job_id: UUID, *, phase: str, stage: str | None = None, message: str | None = None, lease_token: str | None = None, lease_seconds: int | None = None) -> SlideJob | None:
         job = self.jobs.get(job_id)
         if job is None or (lease_token is not None and job.lease_token != lease_token):
             return None
@@ -113,6 +114,8 @@ class InMemorySlideJobRepository:
         job.message = message
         job.status = JobStatus.RUNNING.value
         job.updated_at = _now()
+        if lease_seconds is not None and lease_token is not None:
+            job.lease_expires_at = job.updated_at + timedelta(seconds=lease_seconds)
         return job
 
     async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None) -> SlideJob | None:
@@ -185,6 +188,44 @@ class InMemorySlideJobRepository:
         job.lease_expires_at = None
         return job
 
+    def _recover_decision(self, job: SlideJob, *, now: datetime, max_attempts: int, stale_before: datetime) -> str:
+        """Return "skipped", "failed" or "requeue" and apply the job mutation."""
+
+        if job.status != JobStatus.RUNNING.value:
+            return "skipped"
+        if job.lease_expires_at is None or _as_utc(job.lease_expires_at) >= now:
+            return "skipped"
+        if job.updated_at and _as_utc(job.updated_at) >= stale_before:
+            return "skipped"
+        if job.attempts >= max_attempts:
+            job.status = JobStatus.FAILED.value
+            job.phase = AgentPhase.FAILED.value
+            job.stage = AgentPhase.FAILED.value
+            job.message = "Presentation generation failed."
+            job.error = "The presentation worker stopped unexpectedly too many times."
+            job.finished_at = now
+            job.updated_at = now
+            job.lease_token = None
+            job.lease_expires_at = None
+            return "failed"
+        job.updated_at = now
+        return "requeue"
+
+    async def recover_stale_running(self, job_id: UUID, *, now: datetime, max_attempts: int = 3, stale_before: datetime) -> tuple[SlideJob | None, str]:
+        """Recover a RUNNING job whose lease expired because its worker died.
+
+        Returns ``(job, "failed")`` once attempts are exhausted, ``(job,
+        "requeue")`` when the caller should enqueue another run (only
+        ``updated_at`` is bumped so the next sweep does not re-enqueue it
+        immediately), or ``(None, "skipped")`` when the job is not stale.
+        """
+
+        job = self.jobs.get(job_id)
+        if job is None:
+            return None, "skipped"
+        decision = self._recover_decision(job, now=now, max_attempts=max_attempts, stale_before=stale_before)
+        return (job, decision) if decision != "skipped" else (None, "skipped")
+
 
 class SQLModelSlideJobRepository(InMemorySlideJobRepository):
     def __init__(self, session: Session) -> None:
@@ -245,13 +286,15 @@ class SQLModelSlideJobRepository(InMemorySlideJobRepository):
         self.session.refresh(job)
         return job, True
 
-    async def update_progress(self, job_id: UUID, *, phase: str, stage: str | None = None, message: str | None = None, lease_token: str | None = None) -> SlideJob | None:
+    async def update_progress(self, job_id: UUID, *, phase: str, stage: str | None = None, message: str | None = None, lease_token: str | None = None, lease_seconds: int | None = None) -> SlideJob | None:
         job = self.session.get(SlideJob, job_id)
         if job is None or (lease_token is not None and job.lease_token != lease_token):
             return None
         job.phase, job.stage, job.message = phase, stage or phase, message
         job.status = JobStatus.RUNNING.value
         job.updated_at = _now()
+        if lease_seconds is not None and lease_token is not None:
+            job.lease_expires_at = job.updated_at + timedelta(seconds=lease_seconds)
         self.session.add(job)
         self.session.commit()
         self.session.refresh(job)
@@ -312,6 +355,20 @@ class SQLModelSlideJobRepository(InMemorySlideJobRepository):
         self.session.commit()
         self.session.refresh(job)
         return job
+
+    async def recover_stale_running(self, job_id: UUID, *, now: datetime, max_attempts: int = 3, stale_before: datetime) -> tuple[SlideJob | None, str]:
+        job = self.session.exec(select(SlideJob).where(SlideJob.id == job_id).with_for_update()).one_or_none()
+        if job is None:
+            self.session.rollback()
+            return None, "skipped"
+        decision = self._recover_decision(job, now=now, max_attempts=max_attempts, stale_before=stale_before)
+        if decision == "skipped":
+            self.session.rollback()
+            return None, "skipped"
+        self.session.add(job)
+        self.session.commit()
+        self.session.refresh(job)
+        return job, decision
 
 
 def job_request(job: SlideJob) -> dict[str, object]:

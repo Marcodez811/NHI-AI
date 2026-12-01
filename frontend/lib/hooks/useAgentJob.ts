@@ -201,7 +201,7 @@ export function useAgentJob<Payload, Job extends AgentJobRecord, Created extends
                     ? new ApiError(0, next.error || next.message || "Agent workflow failed.")
                     : null);
                 finish(next.status === "completed" ? "completed" : "failed");
-            } else if (phaseForJob(next) === "awaiting_outline" && !resumingAfterOutlineApproval.current) {
+            } else if (next.status === "awaiting_input" && !resumingAfterOutlineApproval.current) {
                 finish("awaiting_outline");
             } else {
                 if (phaseForJob(next) !== "awaiting_outline") {

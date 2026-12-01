@@ -412,3 +412,84 @@ async def test_send_outline_message_409_once_the_outline_is_approved():
         )
 
     assert caught.value.status_code == 409
+
+
+async def _running_job(slide_repository: InMemorySlideJobRepository, job_id) -> None:
+    await _seed_job(slide_repository, job_id)
+    await slide_repository.claim(
+        job_id, lease_token="worker-2", lease_seconds=300, allow_resume_from_awaiting_input=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_approve_outline_409_when_job_is_running_and_revision_not_approved(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "agent_jobs_root", tmp_path)
+    outline_repository = InMemorySlideOutlineRepository()
+    slide_repository = InMemorySlideJobRepository()
+    job_id = uuid4()
+    await _running_job(slide_repository, job_id)
+    await outline_repository.create_next_revision(job_id, _outline(), session_id="session-1")
+    task = _Task()
+
+    with pytest.raises(HTTPException) as caught:
+        await approve_slide_job_outline(
+            job_id, ApproveOutlineRequest(expected_revision=1), outline_repository, task, slide_repository
+        )
+
+    assert caught.value.status_code == 409
+    assert caught.value.detail == "Outline is not awaiting approval."
+    assert task.calls == []
+    assert (await outline_repository.get_latest(job_id)).approved_at is None
+
+
+@pytest.mark.asyncio
+async def test_approve_outline_is_idempotent_once_approved_and_job_has_resumed(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "agent_jobs_root", tmp_path)
+    outline_repository = InMemorySlideOutlineRepository()
+    slide_repository = InMemorySlideJobRepository()
+    job_id = uuid4()
+    await _seed_job(slide_repository, job_id)
+    await outline_repository.create_next_revision(job_id, _outline(), session_id="session-1")
+    task = _Task()
+    request = ApproveOutlineRequest(expected_revision=1)
+    await approve_slide_job_outline(job_id, request, outline_repository, task, slide_repository)
+    await slide_repository.claim(
+        job_id, lease_token="worker-2", lease_seconds=300, allow_resume_from_awaiting_input=True
+    )
+
+    again = await approve_slide_job_outline(job_id, request, outline_repository, task, slide_repository)
+
+    assert again.approved_revision == 1
+    assert again.status is JobStatus.RUNNING
+    assert len(task.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_send_outline_message_409_when_job_is_not_awaiting_input():
+    outline_repository = InMemorySlideOutlineRepository()
+    slide_repository = InMemorySlideJobRepository()
+    job_id = uuid4()
+    await _running_job(slide_repository, job_id)
+    await outline_repository.create_next_revision(job_id, _outline(), session_id="session-1")
+
+    with pytest.raises(HTTPException) as caught:
+        await send_slide_job_outline_message(
+            job_id,
+            OutlineMessageRequest(message="hello"),
+            outline_repository,
+            _FakePlanner(_outline()),
+            slide_repository,
+        )
+
+    assert caught.value.status_code == 409
+    assert caught.value.detail == "Outline is not awaiting approval."
+
+    with pytest.raises(HTTPException) as missing:
+        await send_slide_job_outline_message(
+            uuid4(),
+            OutlineMessageRequest(message="hello"),
+            outline_repository,
+            _FakePlanner(_outline()),
+            slide_repository,
+        )
+    assert missing.value.status_code == 404

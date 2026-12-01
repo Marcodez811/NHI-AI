@@ -17,6 +17,7 @@ from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid4
 
 from sqlalchemy import Column, JSON, UniqueConstraint
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, Field as SQLField, select
 
 from app.models.slides import SlideOutline
@@ -150,6 +151,8 @@ class InMemorySlideOutlineRepository:
         self, job_id: UUID, outline: SlideOutline, *, session_id: str
     ) -> SlideOutlineRevision:
         latest = await self.get_latest(job_id)
+        if latest is not None and latest.approved_at is not None:
+            raise OutlineAlreadyApprovedError(job_id, revision=latest.revision)
         next_revision = 1 if latest is None else latest.revision + 1
         record = SlideOutlineRevision(
             job_id=job_id,
@@ -235,7 +238,15 @@ class SQLModelSlideOutlineRepository(InMemorySlideOutlineRepository):
     async def create_next_revision(
         self, job_id: UUID, outline: SlideOutline, *, session_id: str
     ) -> SlideOutlineRevision:
-        latest = await self.get_latest(job_id)
+        latest = self.session.exec(
+            select(SlideOutlineRevision)
+            .where(SlideOutlineRevision.job_id == job_id)
+            .order_by(SlideOutlineRevision.revision.desc())
+            .with_for_update()
+        ).first()
+        if latest is not None and latest.approved_at is not None:
+            self.session.rollback()
+            raise OutlineAlreadyApprovedError(job_id, revision=latest.revision)
         next_revision = 1 if latest is None else latest.revision + 1
         record = SlideOutlineRevision(
             job_id=job_id,
@@ -244,7 +255,13 @@ class SQLModelSlideOutlineRepository(InMemorySlideOutlineRepository):
             session_id=session_id,
         )
         self.session.add(record)
-        self.session.commit()
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            raise StaleOutlineRevisionError(
+                job_id, expected_revision=next_revision, latest_revision=next_revision
+            ) from exc
         self.session.refresh(record)
         return record
 

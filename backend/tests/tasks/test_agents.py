@@ -443,3 +443,95 @@ async def test_worker_forwards_model_and_reasoning_effort_to_telemetry(tmp_path,
     assert forwarded, "the node_started event should reach telemetry"
     assert forwarded[0]["reasoning_effort"] == "high"
     assert forwarded[0]["model"] == "litellm/gemini/gemini-3.8-flash"
+
+
+def test_worker_runner_timeout_comes_from_the_settings_page(monkeypatch):
+    import app.tasks.agents as agents_module
+
+    real_value = agents_module.app_settings.value
+    monkeypatch.setattr(
+        agents_module.app_settings,
+        "value",
+        lambda key, *a, **kw: 7 if key == "agents.limits.timeout_minutes" else real_value(key, *a, **kw),
+    )
+
+    _, timeout = agents_module._build_runner_registry()
+
+    assert timeout == 7 * 60
+
+
+async def _running_slide_job(engine, job_id, *, attempts: int, stale: bool = True) -> None:
+    old = datetime.now(timezone.utc) - timedelta(hours=1)
+    with Session(engine) as session:
+        session.add(SlideJob(
+            id=job_id,
+            title="Q3 policy briefing",
+            document_ids=[str(uuid4())],
+            slides_count=8,
+            guidance="Focus on reform impact.",
+            status=JobStatus.RUNNING.value,
+            phase="drafting",
+            attempts=attempts,
+            lease_token="dead-worker",
+            lease_expires_at=old if stale else datetime.now(timezone.utc) + timedelta(hours=1),
+            updated_at=old if stale else datetime.now(timezone.utc),
+        ))
+        session.commit()
+
+
+@pytest.mark.asyncio
+async def test_recover_stale_slide_jobs_requeues_with_author_resume_only_when_outline_approved(tmp_path, monkeypatch):
+    import app.tasks.agents as agents_module
+    from app.config import settings
+
+    engine = _migrated_engine(tmp_path)
+    monkeypatch.setattr(agents_module, "engine", engine)
+    monkeypatch.setattr(settings, "agent_jobs_root", tmp_path / "jobs")
+    task = _OutboxTask()
+    monkeypatch.setattr(agents_module, "run", task)
+
+    approved_id, plain_id, fresh_id = uuid4(), uuid4(), uuid4()
+    await _running_slide_job(engine, approved_id, attempts=1)
+    await _running_slide_job(engine, plain_id, attempts=1)
+    await _running_slide_job(engine, fresh_id, attempts=1, stale=False)
+    with Session(engine) as session:
+        repository = SQLModelSlideOutlineRepository(session)
+        await repository.create_next_revision(approved_id, _outline(), session_id="session-1")
+        await repository.approve(approved_id, expected_revision=1)
+
+    result = await agents_module.recover_stale_slide_jobs()
+
+    assert result == {"requeued": 2, "failed": 0}
+    resumes = {payload.job_id: payload.resume_from for payload in task.payloads}
+    assert resumes == {approved_id: "author", plain_id: None}
+    assert sorted(task.task_ids) == sorted([str(approved_id), str(plain_id)])
+
+    # updated_at was bumped, so an immediate second sweep does not re-enqueue.
+    assert await agents_module.recover_stale_slide_jobs() == {"requeued": 0, "failed": 0}
+
+
+@pytest.mark.asyncio
+async def test_recover_stale_slide_jobs_fails_a_job_after_repeated_worker_loss(tmp_path, monkeypatch):
+    import app.tasks.agents as agents_module
+    from app.config import settings
+
+    engine = _migrated_engine(tmp_path)
+    monkeypatch.setattr(agents_module, "engine", engine)
+    jobs_root = tmp_path / "jobs"
+    monkeypatch.setattr(settings, "agent_jobs_root", jobs_root)
+    task = _OutboxTask()
+    monkeypatch.setattr(agents_module, "run", task)
+    job_id = uuid4()
+    await _running_slide_job(engine, job_id, attempts=3)
+    workspace = jobs_root / str(job_id)
+    (workspace / "work").mkdir(parents=True)
+
+    result = await agents_module.recover_stale_slide_jobs()
+
+    assert result == {"requeued": 0, "failed": 1}
+    assert task.payloads == []
+    with Session(engine) as session:
+        job = session.get(SlideJob, job_id)
+    assert job.status == JobStatus.FAILED.value
+    assert job.error == "The presentation worker stopped unexpectedly too many times."
+    assert not workspace.exists()

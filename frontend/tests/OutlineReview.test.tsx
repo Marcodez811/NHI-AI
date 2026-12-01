@@ -65,6 +65,18 @@ describe("OutlineReview", () => {
         expect(approveOutline).toHaveBeenCalledTimes(1);
     });
 
+    it("explains when the job is no longer awaiting approval instead of claiming a newer version", async () => {
+        const user = userEvent.setup();
+        const onApproved = vi.fn();
+        approveOutline.mockRejectedValueOnce(new ApiError(409, "Outline is not awaiting approval."));
+        render(<OutlineReview jobId="job-1" onApproved={onApproved} />);
+        await screen.findByRole("button", { name: "核准第 2 版" });
+        await user.click(screen.getByRole("button", { name: "核准第 2 版" }));
+        expect(await screen.findByText("這份簡報目前無法核准大綱（可能已逾期或仍在處理中），請重新整理頁面。")).toBeInTheDocument();
+        expect(screen.queryByText(/大綱已有新版本/)).not.toBeInTheDocument();
+        expect(onApproved).not.toHaveBeenCalled();
+    });
+
     it("resumes status polling when a refreshed outline is already approved", async () => {
         const onApproved = vi.fn();
         getOutline.mockResolvedValueOnce({

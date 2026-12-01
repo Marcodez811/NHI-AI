@@ -331,3 +331,96 @@ async def test_list_recent_orders_newest_first_and_bounds_limit(tmp_path: Path, 
     finally:
         if session is not None:
             session.close()
+
+
+@pytest.mark.asyncio
+async def test_update_progress_with_lease_seconds_extends_the_lease_in_memory():
+    job_id = uuid4()
+    repository = InMemorySlideJobRepository()
+    await repository.create(_job(job_id))
+    await repository.claim(job_id, lease_token="w1", lease_seconds=10)
+    before = repository.jobs[job_id].lease_expires_at
+
+    job = await repository.update_progress(job_id, phase="drafting", lease_token="w1", lease_seconds=900)
+    assert job.lease_expires_at > before + timedelta(seconds=800)
+    # A foreign token neither updates nor extends.
+    assert await repository.update_progress(job_id, phase="x", lease_token="w2", lease_seconds=9999) is None
+
+
+@pytest.mark.asyncio
+async def test_update_progress_with_lease_seconds_extends_the_lease_in_sql(tmp_path):
+    engine = _migrated_engine(tmp_path)
+    job_id = uuid4()
+    with Session(engine) as session:
+        session.add(_job(job_id))
+        session.commit()
+    with Session(engine) as session:
+        repository = SQLModelSlideJobRepository(session)
+        await repository.claim(job_id, lease_token="w1", lease_seconds=10)
+        before = session.get(SlideJob, job_id).lease_expires_at
+        job = await repository.update_progress(job_id, phase="drafting", lease_token="w1", lease_seconds=900)
+        assert job.lease_expires_at.replace(tzinfo=None) > before.replace(tzinfo=None) + timedelta(seconds=800)
+        # No lease_seconds leaves the lease alone.
+        again = await repository.update_progress(job_id, phase="drafting", lease_token="w1")
+        assert again.lease_expires_at == job.lease_expires_at
+
+
+def _stale(job: SlideJob, *, attempts: int, status: str = JobStatus.RUNNING.value) -> None:
+    old = datetime.now(timezone.utc) - timedelta(hours=1)
+    job.status = status
+    job.attempts = attempts
+    job.lease_token = "dead"
+    job.lease_expires_at = old
+    job.updated_at = old
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql_backed", [False, True])
+async def test_recover_stale_running_requeue_failed_and_skipped(tmp_path, sql_backed):
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(seconds=300)
+    requeue_id, failed_id, fresh_id, done_id = uuid4(), uuid4(), uuid4(), uuid4()
+    jobs = []
+    for job_id in (requeue_id, failed_id, fresh_id, done_id):
+        jobs.append(_job(job_id))
+    _stale(jobs[0], attempts=1)
+    _stale(jobs[1], attempts=3)
+    jobs[2].status = JobStatus.RUNNING.value
+    jobs[2].lease_token = "alive"
+    jobs[2].lease_expires_at = now + timedelta(minutes=5)
+    jobs[2].updated_at = now
+    _stale(jobs[3], attempts=1, status=JobStatus.COMPLETED.value)
+
+    if sql_backed:
+        engine = _migrated_engine(tmp_path)
+        with Session(engine) as session:
+            for job in jobs:
+                session.add(job)
+            session.commit()
+        session = Session(engine)
+        repository = SQLModelSlideJobRepository(session)
+    else:
+        session = None
+        repository = InMemorySlideJobRepository()
+        for job in jobs:
+            await repository.create(job)
+
+    try:
+        job, action = await repository.recover_stale_running(requeue_id, now=now, stale_before=stale_before)
+        assert action == "requeue" and job.status == JobStatus.RUNNING.value
+        assert job.updated_at.replace(tzinfo=None) >= now.replace(tzinfo=None)
+        # The bumped updated_at throttles an immediate second recovery.
+        assert (await repository.recover_stale_running(requeue_id, now=now, stale_before=stale_before)) == (None, "skipped")
+
+        job, action = await repository.recover_stale_running(failed_id, now=now, stale_before=stale_before)
+        assert action == "failed"
+        assert job.status == JobStatus.FAILED.value and job.phase == AgentPhase.FAILED.value
+        assert job.error == "The presentation worker stopped unexpectedly too many times."
+        assert job.finished_at is not None and job.lease_token is None and job.lease_expires_at is None
+
+        assert (await repository.recover_stale_running(fresh_id, now=now, stale_before=stale_before)) == (None, "skipped")
+        assert (await repository.recover_stale_running(done_id, now=now, stale_before=stale_before)) == (None, "skipped")
+        assert (await repository.recover_stale_running(uuid4(), now=now, stale_before=stale_before)) == (None, "skipped")
+    finally:
+        if session is not None:
+            session.close()

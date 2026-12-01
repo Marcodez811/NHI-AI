@@ -129,3 +129,15 @@ async def test_revisions_are_scoped_per_job():
     # other job's history.
     record = await repo.create_next_revision(second_job, make_outline(), session_id="session-2")
     assert record.revision == 1
+
+
+@pytest.mark.asyncio
+async def test_in_memory_create_next_revision_refuses_after_approval():
+    from app.services.slides.outline_repository import OutlineAlreadyApprovedError
+
+    repo = InMemorySlideOutlineRepository()
+    job_id = uuid4()
+    await repo.create_next_revision(job_id, make_outline(), session_id="s")
+    await repo.approve(job_id, expected_revision=1)
+    with pytest.raises(OutlineAlreadyApprovedError):
+        await repo.create_next_revision(job_id, make_outline(), session_id="s")

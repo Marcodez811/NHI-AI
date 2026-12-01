@@ -196,6 +196,31 @@ describe("useSlideJob", () => {
         expect(api.getSlideJob).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps polling while phase is awaiting_outline but status is still running", async () => {
+        vi.mocked(api.getSlideJob)
+            .mockResolvedValueOnce(
+                job({ status: "running", phase: "awaiting_outline", stage: "awaiting_outline" }),
+            )
+            .mockResolvedValueOnce(
+                job({ status: "awaiting_input", phase: "awaiting_outline", stage: "awaiting_outline" }),
+            );
+        const { result } = renderHook(() => useSlideJob({ pollIntervalMs: 250 }));
+
+        await act(async () => {
+            await result.current.startJob(payload);
+            await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(result.current.phase).toBe("polling");
+        expect(result.current.polling).toBe(true);
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(result.current.phase).toBe("awaiting_outline");
+        expect(result.current.polling).toBe(false);
+        expect(api.getSlideJob).toHaveBeenCalledTimes(2);
+    });
+
     it("resumes polling after outline approval and leaves the parked phase", async () => {
         vi.mocked(api.getSlideJob)
             .mockResolvedValueOnce(

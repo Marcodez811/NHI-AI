@@ -38,6 +38,7 @@ from app.models.slides import JobStatus, SlideJob, SlidesTaskResult
 from app.services.slides.outline_repository import (
     SQLModelSlideOutlineRepository,
     SlideOutlineApprovalOutbox,
+    SlideOutlineRevision,
 )
 from app.services.slides.repository import SQLModelSlideJobRepository, job_request
 
@@ -67,7 +68,7 @@ def _build_runner_registry() -> tuple[RunnerRegistry, float | None]:
     if app_settings.value("agents.limits.require_process_isolation") and not bwrap_available():
         raise RuntimeError("AGENT_REQUIRE_PROCESS_ISOLATION is enabled but bubblewrap is unavailable")
 
-    timeout_seconds = float(getattr(settings, "agent_timeout_minutes", 45)) * 60
+    timeout_seconds = float(app_settings.value("agents.limits.timeout_minutes")) * 60
     codex_runner = CodexAgentRunner(
         CodexRunner(
             model=settings.agent_default_model,
@@ -156,6 +157,7 @@ async def run(payload: AgentTaskPayload) -> AgentTaskResult:
     slide_db_session: Session | None = None
     slide_repository: SQLModelSlideJobRepository | None = None
     slide_lease_token: str | None = None
+    slide_lease_seconds = max(300, app_settings.value("agents.limits.timeout_minutes") * 60 + 60)
     if payload.workflow == "slides":
         # Claiming is fenced in the database before any workspace/provider
         # side effects.  This makes duplicate TaskIQ deliveries harmless.
@@ -170,7 +172,7 @@ async def run(payload: AgentTaskPayload) -> AgentTaskResult:
                 # A slide run can legitimately outlive the generic five-minute
                 # lease; keep a duplicate stream delivery from purchasing a
                 # second workflow while the original worker is still active.
-                lease_seconds=max(300, app_settings.value("agents.limits.timeout_minutes") * 60 + 60),
+                lease_seconds=slide_lease_seconds,
                 # Only an explicit resume (the outline-approval endpoint
                 # enqueues ``resume_from="author"``) may reclaim a job parked
                 # in AWAITING_INPUT; an ordinary delivery must not silently
@@ -235,6 +237,7 @@ async def run(payload: AgentTaskPayload) -> AgentTaskResult:
                 stage="preparing",
                 message="Preparing agent workflow.",
                 lease_token=slide_lease_token,
+                lease_seconds=slide_lease_seconds,
             )
             if persisted is None:
                 raise RuntimeError("slide job lease is no longer owned")
@@ -257,7 +260,7 @@ async def run(payload: AgentTaskPayload) -> AgentTaskResult:
         await _set_progress(job_id, status=WorkflowStatus.RUNNING, stage=str(event.get("stage", "working")), phase=event.get("phase"), message=str(event.get("message", "Agent workflow is in progress.")), started_at=started)
         if slide_repository is not None:
             try:
-                persisted = await slide_repository.update_progress(job_id, phase=str(getattr(event.get("phase"), "value", event.get("phase") or AgentPhase.PREPARING.value)), stage=str(event.get("stage", "working")), message=str(event.get("message", "Agent workflow is in progress.")), lease_token=slide_lease_token)
+                persisted = await slide_repository.update_progress(job_id, phase=str(getattr(event.get("phase"), "value", event.get("phase") or AgentPhase.PREPARING.value)), stage=str(event.get("stage", "working")), message=str(event.get("message", "Agent workflow is in progress.")), lease_token=slide_lease_token, lease_seconds=slide_lease_seconds)
                 if persisted is None:
                     raise RuntimeError("slide job lease is no longer owned")
             except Exception:
@@ -452,6 +455,72 @@ async def expire_awaiting_outline_task() -> dict[str, int]:
         logger.info("Expired abandoned outline job {} after {}s TTL", job_id, ttl_seconds)
     return {"expired": expired}
 
+_STALE_RUNNING_SWEEP_INTERVAL_SECONDS = 120
+_STALE_RUNNING_THROTTLE_SECONDS = 300
+_STALE_RUNNING_MAX_ATTEMPTS = 3
+
+
+def _stale_running_job_ids(now: datetime, stale_before: datetime) -> list[UUID]:
+    with Session(engine) as session:
+        return list(
+            session.exec(
+                select(SlideJob.id).where(
+                    SlideJob.status == JobStatus.RUNNING.value,
+                    SlideJob.lease_expires_at.is_not(None),
+                    SlideJob.lease_expires_at < now,
+                    SlideJob.updated_at < stale_before,
+                )
+            ).all()
+        )
+
+
+def _has_approved_outline(session: Session, job_id: UUID) -> bool:
+    return session.exec(
+        select(SlideOutlineRevision.id).where(
+            SlideOutlineRevision.job_id == job_id,
+            SlideOutlineRevision.approved_at.is_not(None),
+        )
+    ).first() is not None
+
+
+@broker.task(
+    task_name="agents.recover_stale_slide_jobs",
+    schedule=[{"interval": _STALE_RUNNING_SWEEP_INTERVAL_SECONDS}],
+)
+async def recover_stale_slide_jobs() -> dict[str, int]:
+    """Re-enqueue (or fail) RUNNING slide jobs whose worker died.
+
+    A duplicate delivery during a live lease is acked as a no-op, so when the
+    original worker dies nothing else would ever re-run the job. The lease is
+    renewed by progress heartbeats; an expired lease means the worker is gone.
+    """
+
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(seconds=_STALE_RUNNING_THROTTLE_SECONDS)
+    jobs_root = Path(settings.agent_jobs_root).expanduser().resolve()
+    requeued = 0
+    failed = 0
+    for job_id in _stale_running_job_ids(now, stale_before):
+        with Session(engine) as session:
+            repository = SQLModelSlideJobRepository(session)
+            job, action = await repository.recover_stale_running(
+                job_id, now=now, max_attempts=_STALE_RUNNING_MAX_ATTEMPTS, stale_before=stale_before
+            )
+            if job is None:
+                continue
+            if action == "failed":
+                cleanup_job(jobs_root / str(job_id))
+                failed += 1
+                logger.info("Failed stale slide job {} after repeated worker loss", job_id)
+                continue
+            resume = "author" if _has_approved_outline(session, job_id) else None
+        await run.kicker().with_task_id(str(job_id)).kiq(
+            AgentTaskPayload(job_id=job_id, workflow="slides", input={}, resume_from=resume)
+        )
+        requeued += 1
+        logger.info("Re-enqueued stale slide job {} (resume_from={})", job_id, resume)
+    return {"requeued": requeued, "failed": failed}
+
 
 def _pending_approval_outbox_ids() -> list[UUID]:
     """Return undelivered approval events without holding a DB session open.
@@ -527,5 +596,6 @@ __all__ = [
     "agents_run",
     "run_agent_task",
     "expire_awaiting_outline_task",
+    "recover_stale_slide_jobs",
     "dispatch_outline_approval_outbox_task",
 ]

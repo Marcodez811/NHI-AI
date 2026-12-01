@@ -114,7 +114,9 @@ export function OutlineReview({
             setNotice(`已核准第 ${displayedRevision} 版，正在開始撰寫簡報。`);
             onApproved?.();
         } catch (approveError) {
-            if (approveError instanceof ApiError && approveError.status === 409) {
+            if (approveError instanceof ApiError && approveError.status === 409 && approveError.message.includes("not awaiting approval")) {
+                setError("這份簡報目前無法核准大綱（可能已逾期或仍在處理中），請重新整理頁面。");
+            } else if (approveError instanceof ApiError && approveError.status === 409) {
                 await loadRevision();
                 setNotice("大綱已有新版本，已重新載入；請檢閱後再核准。系統未自動核准新版。");
             } else {
