@@ -405,12 +405,17 @@ def _model_settings(model: str) -> ModelSettings:
     OpenAI models stream reasoning *summaries*. LiteLLM models (Gemini, Claude)
     take a scalar effort instead: the SDK forwards it as ``reasoning_effort``, and
     LiteLLM turns it into the provider's thinking setting with thoughts included
-    (``includeThoughts`` for Gemini). The SDK then turns the returned
-    ``reasoning_content`` into the same reasoning events.
+    (``includeThoughts`` for Gemini; adaptive thinking with ``display: summarized``
+    plus ``output_config.effort`` for Claude 4.6+). The SDK then turns the returned
+    ``reasoning_content`` into the same reasoning events. A set effort also makes
+    the SDK replay Claude's signed thinking blocks between tool calls.
+
+    Claude 4.6+ rejects the older ``budget_tokens`` thinking form with a 400, so
+    LiteLLM must know the model as adaptive; ``tests/services/chat/test_engine.py``
+    checks this for every Claude model in config.yaml. Needs LiteLLM >= 1.111.
 
     "medium", not "low": verified live on 2026-09-29, Gemini 3.8 Flash at
-    ``thinkingLevel: low`` returns no thoughts at all, while LiteLLM 1.83 maps
-    "medium" to ``thinkingLevel: high`` and the thoughts come back.
+    ``thinkingLevel: low`` returns no thoughts at all.
     """
 
     if model.startswith(_OPENAI_REASONING_MODELS):

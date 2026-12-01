@@ -758,6 +758,27 @@ def test_litellm_models_request_reasoning_so_thinking_can_stream():
     assert _model_settings("gpt-4o").reasoning is None
 
 
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+def test_litellm_sends_adaptive_thinking_for_every_configured_claude_model(effort):
+    """Claude 4.6+ returns 400 on ``budget_tokens``; LiteLLM must map effort to
+    adaptive thinking for every Claude model the catalog offers (chat uses
+    "medium"; agent stages may pick any effort)."""
+    from litellm.utils import get_optional_params
+
+    from app.config import Settings
+
+    claude_ids = [
+        entry.id.removeprefix("litellm/anthropic/")
+        for entry in Settings().catalog_models
+        if entry.provider == "anthropic"
+    ]
+    assert claude_ids
+    for model in claude_ids:
+        params = get_optional_params(model=model, custom_llm_provider="anthropic", reasoning_effort=effort)
+        assert params["thinking"] == {"type": "adaptive", "display": "summarized"}, model
+        assert params["output_config"] == {"effort": effort}, model
+
+
 def test_provider_error_log_redacts_api_keys():
     from loguru import logger
 
