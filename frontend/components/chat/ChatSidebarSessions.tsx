@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
@@ -37,12 +37,19 @@ function shortDate(iso: string | undefined): string {
 /** The recent-conversation list shown under the sidebar's 「最近對話」 section header. */
 export function ChatSidebarSessions() {
   const pathname = usePathname() ?? ""
+  const router = useRouter()
   const { sessions, rename, remove } = useChatSessions()
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState("")
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null)
 
   if (!sessions.length) return null
+
+  /** Deletes a conversation; leaves it for a fresh chat when it is the one on screen. */
+  const deleteSession = async (id: string) => {
+    const removed = await remove(id).then(() => true, () => false)
+    if (removed && pathname === `/chat/${id}`) router.replace("/chat")
+  }
 
   const commitRename = async (id: string) => {
     const title = renameValue.trim()
@@ -136,7 +143,7 @@ export function ChatSidebarSessions() {
         description="此操作無法復原。"
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
-          if (pendingDelete) void remove(pendingDelete.id)
+          if (pendingDelete) void deleteSession(pendingDelete.id)
           setPendingDelete(null)
         }}
       />

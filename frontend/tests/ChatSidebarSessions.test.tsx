@@ -3,8 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const pathname = vi.hoisted(() => ({ current: "/chat" }));
+const router = vi.hoisted(() => ({ replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
     usePathname: () => pathname.current,
+    useRouter: () => router,
 }));
 
 const sessionsState = vi.hoisted(() => ({
@@ -83,6 +85,33 @@ describe("ChatSidebarSessions", () => {
         await user.click(screen.getByRole("button", { name: "刪除" }));
 
         expect(sessionsState.remove).toHaveBeenCalledWith("s2");
+        expect(router.replace).not.toHaveBeenCalled();
+    });
+
+    it("leaves for a fresh chat after deleting the open conversation", async () => {
+        pathname.current = "/chat/s2";
+        const user = userEvent.setup();
+        render(<ChatSidebarSessions />);
+
+        await user.click(screen.getByRole("button", { name: "「藥價調整討論」的更多操作" }));
+        await user.click(await screen.findByRole("menuitem", { name: /刪除/ }));
+        await user.click(await screen.findByRole("button", { name: "刪除" }));
+
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat"));
+    });
+
+    it("stays put when deleting the open conversation fails", async () => {
+        pathname.current = "/chat/s2";
+        sessionsState.remove.mockRejectedValue(new Error("boom"));
+        const user = userEvent.setup();
+        render(<ChatSidebarSessions />);
+
+        await user.click(screen.getByRole("button", { name: "「藥價調整討論」的更多操作" }));
+        await user.click(await screen.findByRole("menuitem", { name: /刪除/ }));
+        await user.click(await screen.findByRole("button", { name: "刪除" }));
+
+        await vi.waitFor(() => expect(sessionsState.remove).toHaveBeenCalled());
+        expect(router.replace).not.toHaveBeenCalled();
     });
 
     it("does not delete when the dialog is cancelled", async () => {

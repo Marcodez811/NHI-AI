@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/chat" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/chat", useRouter: () => ({ replace: vi.fn(), push: vi.fn() }) }));
 
 import { AppShell } from "../components/app-shell/app-shell";
 
