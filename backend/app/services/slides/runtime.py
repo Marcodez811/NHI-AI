@@ -94,7 +94,6 @@ EvidenceStore at `work/evidence.json`. This JSON file and assets under
 
 ## Brief
 - Title: {request.title}
-- Tone: {request.tone}
 - Length: Exactly {request.slides_count} content slides, followed by one final references
   slide titled exactly `參考資料` ({request.slides_count + 1} slides total).
 - Font: Use {DELIVERY_CJK_FONT}（微軟正黑體）consistently for slide text and charts.

@@ -45,7 +45,6 @@ def _payload(document_ids) -> SlidesTaskPayload:
         document_ids=list(document_ids),
         slides_count=5,
         guidance="",
-        tone="formal",
     )
 
 

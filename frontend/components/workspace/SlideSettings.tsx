@@ -1,15 +1,7 @@
 "use client";
 
-import type { Tone } from "../../lib/workspace/types";
-import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
-
-const TONE_LABELS: Record<Tone, string> = {
-    formal: "正式",
-    casual: "輕鬆",
-};
 
 export function SlideSettings({
     title,
@@ -18,8 +10,6 @@ export function SlideSettings({
     setCount,
     guidance,
     setGuidance,
-    tone,
-    setTone,
 }: {
     title: string;
     setTitle: (value: string) => void;
@@ -27,8 +17,6 @@ export function SlideSettings({
     setCount: (value: number) => void;
     guidance: string;
     setGuidance: (value: string) => void;
-    tone: Tone;
-    setTone: (value: Tone) => void;
 }) {
     return (
         <div className="space-y-5">
@@ -55,28 +43,6 @@ export function SlideSettings({
                     className="w-32 font-normal"
                 />
             </label>
-            <div className="flex flex-col gap-2 text-sm font-medium">
-                語氣
-                <Button
-                    type="button"
-                    className="sr-only"
-                    tabIndex={-1}
-                    aria-pressed={tone === "formal"}
-                    aria-label="正式"
-                    onClick={() => setTone("formal")}
-                >
-                    正式
-                </Button>
-                <Select value={tone} onValueChange={(value) => value && setTone(value as Tone)}>
-                    <SelectTrigger className="w-32" aria-label={TONE_LABELS[tone]} aria-pressed={tone === "formal"}>
-                        <SelectValue>{TONE_LABELS[tone]}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                        <SelectItem value="formal">正式</SelectItem>
-                        <SelectItem value="casual">輕鬆</SelectItem>
-                    </SelectContent>
-                </Select>
-            </div>
             <label htmlFor="slide-guidance" className="flex flex-col gap-2 text-sm font-medium">
                 補充指引 <span className="font-normal text-muted-foreground">選填</span>
                 <Textarea

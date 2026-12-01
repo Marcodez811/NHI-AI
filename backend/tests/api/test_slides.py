@@ -74,7 +74,6 @@ async def test_create_job_records_queued_progress_before_enqueue():
             document_ids=[uuid4()],
             slides_count=8,
             guidance="Summarize the policy implications.",
-            tone="formal",
         ),
         backend,
         task,
@@ -114,7 +113,6 @@ async def test_create_job_accepts_markdown_source_with_ready_document():
             document_ids=[document.id],
             slides_count=8,
             guidance="Summarize the source.",
-            tone="formal",
         ),
         backend,
         task,
@@ -170,7 +168,6 @@ async def test_create_job_rejects_missing_or_unready_or_unsupported_sources():
                     document_ids=[document_id],
                     slides_count=8,
                     guidance="Summarize the source.",
-                    tone="formal",
                 ),
                 backend,
                 task,
@@ -213,7 +210,6 @@ async def test_create_job_rejects_two_different_documents_with_the_same_name():
                 document_ids=[first.id, second.id],
                 slides_count=8,
                 guidance="Summarize the sources.",
-                tone="formal",
             ),
             backend,
             task,
@@ -237,7 +233,6 @@ async def test_create_job_accepts_differently_named_documents():
             document_ids=[first.id, second.id],
             slides_count=8,
             guidance="Summarize the sources.",
-            tone="formal",
         ),
         FakeBackend(),
         task,
@@ -307,7 +302,6 @@ async def test_durable_status_exposes_the_original_brief():
             document_ids=[str(document_id)],
             slides_count=9,
             guidance="聚焦改革影響",
-            tone="formal",
         )
     )
 

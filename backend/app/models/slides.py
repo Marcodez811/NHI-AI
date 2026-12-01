@@ -56,7 +56,6 @@ class SlideJob(SQLModel, table=True):
     document_ids: list[str] = SQLField(default_factory=list, sa_column=Column(JSON, nullable=False))
     slides_count: int = SQLField(ge=5, le=25)
     guidance: str = SQLField(default="")
-    tone: str = SQLField(max_length=32)
     status: str = SQLField(default=JobStatus.QUEUED.value, index=True, max_length=32)
     phase: str = SQLField(default="queued", index=True, max_length=32)
     stage: str | None = SQLField(default="queued", max_length=64)
@@ -85,7 +84,6 @@ class GenerateSlidesRequest(BaseModel):
     document_ids: list[UUID] = Field(min_length=1, max_length=DEFAULT_MAX_DOCUMENTS)
     slides_count: int = Field(ge=5, le=25)
     guidance: str
-    tone: Literal["formal", "casual"]
 
     @field_validator("title")
     @classmethod
@@ -118,7 +116,6 @@ class SlideJobBrief(BaseModel):
     document_ids: list[UUID]
     slides_count: int
     guidance: str
-    tone: Literal["formal", "casual"]
 
 
 class OutlineNode(BaseModel):

@@ -465,7 +465,6 @@ the frozen `work/evidence.json` store after this activation.
 
 ## Brief
 - Title: {value.title}
-- Tone: {value.tone}
 - Target length: {value.slides_count} content slides. `SlideOutline.total_slides` and the
   sum of `approx_slides` describe only those content slides; the author adds a final
   `參考資料` slide outside the outline.

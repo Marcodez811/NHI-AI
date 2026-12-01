@@ -92,7 +92,6 @@ def _slide_job(job_id) -> SlideJob:
         document_ids=[str(uuid4())],
         slides_count=8,
         guidance="Focus on reform impact.",
-        tone="formal",
     )
 
 
@@ -129,7 +128,6 @@ async def test_post_planning_persists_revision_one_and_rejects_unknown_evidence_
         document_ids=[uuid4()],
         slides_count=8,
         guidance="Focus on reform impact.",
-        tone="formal",
     )
 
     good_outline = _outline(known_id)
@@ -172,7 +170,7 @@ def test_planner_role_defaults_off_and_is_gated_by_settings(monkeypatch):
 def test_build_prompt_is_unchanged_without_an_outline():
     from app.models.slides import SlidesTaskPayload as Payload
 
-    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
 
     with_outline_none = build_prompt(request, [], font_family="Noto Sans TC", outline=None)
     without_kwarg = build_prompt(request, [], font_family="Noto Sans TC")
@@ -196,7 +194,7 @@ def test_build_prompt_always_declares_the_windows_delivery_font() -> None:
 
     from app.models.slides import SlidesTaskPayload as Payload
 
-    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
 
     detected_container_font = build_prompt(request, [], font_family="Noto Sans TC")
     no_detected_font = build_prompt(request, [], font_family=None)
@@ -209,7 +207,7 @@ def test_build_prompt_always_declares_the_windows_delivery_font() -> None:
 def test_build_prompt_instructs_how_to_communicate() -> None:
     from app.models.slides import SlidesTaskPayload as Payload
 
-    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
 
     prompt = build_prompt(request, [], font_family="Noto Sans TC")
 
@@ -223,7 +221,7 @@ def test_build_prompt_instructs_how_to_communicate() -> None:
 def test_planner_keeps_references_slide_outside_content_outline() -> None:
     from app.models.slides import SlidesTaskPayload as Payload
 
-    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
 
     prompt = asyncio.run(SlidesWorkflowAdapter().build_planning_prompt(request, Path("/tmp/unused")))
 
@@ -244,7 +242,7 @@ def test_build_planning_prompt_default_is_unchanged_and_the_agents_path_differs(
 
     from app.models.slides import SlidesTaskPayload as Payload
 
-    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
     adapter = SlidesWorkflowAdapter()
 
     default_prompt = asyncio.run(adapter.build_planning_prompt(request, Path("/tmp/unused")))
@@ -272,7 +270,7 @@ async def test_build_planning_evidence_block_renders_the_compact_block(tmp_path)
 
     write_source_manifest(workspace / "work" / "sources.json", ["brief.txt"], ["Q3 Policy Brief"])
     adapter = SlidesWorkflowAdapter()
-    value = SlidesTaskPayload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    value = SlidesTaskPayload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
 
     block = await adapter.build_planning_evidence_block(value, workspace)
 
@@ -290,7 +288,7 @@ async def test_build_planning_evidence_block_fails_fast_as_a_job_error_over_budg
     write_source_manifest(workspace / "work" / "sources.json", ["brief.txt"], ["Q3 Policy Brief"])
     monkeypatch.setattr(settings, "agent_planner_max_evidence_chars", 1)
     adapter = SlidesWorkflowAdapter()
-    value = SlidesTaskPayload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    value = SlidesTaskPayload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
 
     with pytest.raises(JobError, match="planning"):
         await adapter.build_planning_evidence_block(value, workspace)
@@ -299,7 +297,7 @@ async def test_build_planning_evidence_block_fails_fast_as_a_job_error_over_budg
 def test_build_prompt_instructs_node_order_and_emphasis_when_outline_is_approved():
     from app.models.slides import SlidesTaskPayload as Payload
 
-    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g", tone="formal")
+    request = Payload(job_id=uuid4(), title="Q3", document_ids=[uuid4()], slides_count=8, guidance="g")
     outline = _outline("evidence-1")
 
     prompt = build_prompt(request, [], font_family="Noto Sans TC", outline=outline)

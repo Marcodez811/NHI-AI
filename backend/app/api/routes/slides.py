@@ -161,7 +161,6 @@ def _brief_from_durable(job: Any) -> SlideJobBrief:
         document_ids=[UUID(str(value)) for value in job.document_ids],
         slides_count=job.slides_count,
         guidance=job.guidance,
-        tone=job.tone,
     )
 
 
@@ -364,7 +363,6 @@ async def create_slides_job(
             document_ids=[str(value) for value in request.document_ids],
             slides_count=request.slides_count,
             guidance=request.guidance,
-            tone=request.tone,
             status=JobStatus.QUEUED.value,
             phase=AgentPhase.QUEUED.value,
             stage="queued",

@@ -35,7 +35,6 @@ def _slide_job(job_id) -> SlideJob:
         document_ids=[str(uuid4())],
         slides_count=10,
         guidance="Focus on reform impact",
-        tone="formal",
     )
 
 

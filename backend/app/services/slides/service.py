@@ -26,7 +26,6 @@ class SlideJobService:
             document_ids=[str(value) for value in request.document_ids],
             slides_count=request.slides_count,
             guidance=request.guidance,
-            tone=request.tone,
             status=JobStatus.QUEUED.value,
             phase=AgentPhase.QUEUED.value,
             stage="queued",

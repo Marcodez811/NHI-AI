@@ -158,7 +158,7 @@ def test_migration_succeeds_on_fresh_db(fresh_db):
     assert "slide_jobs" in inspector.get_table_names()
     slide_columns = {col["name"] for col in inspector.get_columns("slide_jobs")}
     assert {
-        "id", "title", "document_ids", "slides_count", "guidance", "tone",
+        "id", "title", "document_ids", "slides_count", "guidance",
         "status", "phase", "stage", "message", "error", "artifact_key",
         "download_filename", "attempts", "lease_token", "lease_expires_at",
         "started_at", "finished_at", "created_at", "updated_at",

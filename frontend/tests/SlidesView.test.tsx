@@ -72,8 +72,6 @@ function renderView({ docs = [], selected = [] }: { docs?: DocumentRead[]; selec
                 setCount={vi.fn()}
                 guidance=""
                 setGuidance={vi.fn()}
-                tone="formal"
-                setTone={vi.fn()}
                 job={null}
                 phase="idle"
                 error={null}
@@ -110,8 +108,6 @@ describe("SlidesView", () => {
                 setCount={vi.fn()}
                 guidance=""
                 setGuidance={vi.fn()}
-                tone="formal"
-                setTone={vi.fn()}
                 job={null}
                 phase="idle"
                 error={null}
@@ -137,10 +133,6 @@ describe("SlidesView", () => {
 
         expect(screen.getByText("來源已就緒，可以生成。")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "生成簡報" })).toBeEnabled();
-        const toneSelector = screen.getByRole("button", { name: "正式" });
-        expect(toneSelector).toHaveAttribute("aria-pressed", "true");
-        expect(toneSelector).toHaveTextContent("正式");
-        expect(toneSelector).not.toHaveTextContent("formal");
         expect(screen.getByLabelText("簡報標題")).toHaveValue("政策重點整理");
     });
 
@@ -160,8 +152,6 @@ describe("SlidesView", () => {
                 setCount={vi.fn()}
                 guidance=""
                 setGuidance={vi.fn()}
-                tone="formal"
-                setTone={vi.fn()}
                 job={{
                     job_id: "job-failed",
                     status: "failed",
@@ -204,8 +194,6 @@ describe("SlidesView", () => {
                 setCount={vi.fn()}
                 guidance=""
                 setGuidance={vi.fn()}
-                tone="formal"
-                setTone={vi.fn()}
                 job={{
                     job_id: "job-completed",
                     status: "completed",
@@ -221,7 +209,6 @@ describe("SlidesView", () => {
                         document_ids: ["doc-1"],
                         slides_count: 10,
                         guidance: "",
-                        tone: "formal",
                     },
                 }}
                 phase="completed"

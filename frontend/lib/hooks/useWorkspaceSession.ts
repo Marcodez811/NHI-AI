@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { Category } from "../api/documents";
-import type { Tone, View } from "../workspace/types";
+import type { View } from "../workspace/types";
 
 /**
  * UI-only workspace state. Keeping this separate from transport effects makes
@@ -21,7 +21,6 @@ export function useWorkspaceSession() {
   const [slideTitle, setSlideTitle] = useState("2026 健保政策重點整理");
   const [slideCount, setSlideCount] = useState(10);
   const [guidance, setGuidance] = useState("");
-  const [tone, setTone] = useState<Tone>("formal");
 
   return {
     view,
@@ -46,7 +45,5 @@ export function useWorkspaceSession() {
     setSlideCount,
     guidance,
     setGuidance,
-    tone,
-    setTone,
   };
 }

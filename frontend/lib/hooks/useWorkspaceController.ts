@@ -72,8 +72,6 @@ export function useWorkspaceController() {
         setSlideCount,
         guidance,
         setGuidance,
-        tone,
-        setTone,
     } = session;
 
     const [uploading, setUploading] = useState(false);
@@ -208,7 +206,6 @@ export function useWorkspaceController() {
                 document_ids: eligible.map((doc) => doc.id),
                 slides_count: slideCount,
                 guidance,
-                tone,
             });
         } catch (error) {
             setActionError(errorText(error));
@@ -267,8 +264,6 @@ export function useWorkspaceController() {
         setSlideCount,
         guidance,
         setGuidance,
-        tone,
-        setTone,
         startSlides,
     };
 }

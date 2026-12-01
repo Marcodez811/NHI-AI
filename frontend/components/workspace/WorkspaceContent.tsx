@@ -90,8 +90,6 @@ export function WorkspaceContent({
                     setCount={workspace.setSlideCount}
                     guidance={workspace.guidance}
                     setGuidance={workspace.setGuidance}
-                    tone={workspace.tone}
-                    setTone={workspace.setTone}
                     job={null}
                     phase={workspace.slideSubmitting ? "submitting" : "idle"}
                     error={null}

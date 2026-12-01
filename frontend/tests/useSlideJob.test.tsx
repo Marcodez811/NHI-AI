@@ -19,7 +19,6 @@ const payload: CreateSlidePayload = {
     document_ids: ["doc-1"],
     slides_count: 8,
     guidance: "保持精簡。",
-    tone: "formal",
 };
 
 const job = (overrides: Partial<SlideJob> = {}): SlideJob => ({

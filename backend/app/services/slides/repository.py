@@ -323,7 +323,6 @@ def job_request(job: SlideJob) -> dict[str, object]:
         "document_ids": [UUID(value) for value in job.document_ids],
         "slides_count": job.slides_count,
         "guidance": job.guidance,
-        "tone": job.tone,
     }
 
 

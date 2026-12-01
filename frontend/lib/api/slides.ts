@@ -57,7 +57,6 @@ export interface CreateSlidePayload {
     document_ids: string[];
     slides_count: number;
     guidance: string;
-    tone: "formal" | "casual";
 }
 
 export type SlideJobBrief = CreateSlidePayload;

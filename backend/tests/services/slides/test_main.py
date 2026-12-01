@@ -33,7 +33,6 @@ def _payload(job_id):
         document_ids=[uuid4()],
         slides_count=8,
         guidance="Keep the summary concise.",
-        tone="formal",
     )
 
 

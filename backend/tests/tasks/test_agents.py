@@ -159,7 +159,6 @@ async def test_approval_outbox_sweep_recovers_a_committed_unpublished_approval(t
             document_ids=[str(uuid4())],
             slides_count=8,
             guidance="Focus on reform impact.",
-            tone="formal",
         ))
         session.commit()
     with Session(engine) as session:
@@ -202,7 +201,6 @@ async def test_worker_releases_the_lease_and_parks_the_job_on_an_outline_pause(t
             document_ids=[str(uuid4())],
             slides_count=8,
             guidance="Focus on reform impact.",
-            tone="formal",
         ))
         session.commit()
 
@@ -270,7 +268,6 @@ async def _paused_job(engine, job_id, *, updated_at: datetime) -> None:
             document_ids=[str(uuid4())],
             slides_count=8,
             guidance="Focus on reform impact.",
-            tone="formal",
         ))
         session.commit()
     with Session(engine) as session:
@@ -364,7 +361,6 @@ async def test_expire_awaiting_outline_task_never_touches_a_running_job(tmp_path
             document_ids=[str(uuid4())],
             slides_count=8,
             guidance="Focus on reform impact.",
-            tone="formal",
         ))
         session.commit()
     with Session(engine) as session:
@@ -408,7 +404,6 @@ async def test_worker_forwards_model_and_reasoning_effort_to_telemetry(tmp_path,
             document_ids=[str(uuid4())],
             slides_count=8,
             guidance="Focus on reform impact.",
-            tone="formal",
         ))
         session.commit()
 

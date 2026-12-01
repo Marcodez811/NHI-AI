@@ -131,7 +131,6 @@ async def _seed_job(slide_repository: InMemorySlideJobRepository, job_id) -> Non
             document_ids=[str(uuid4())],
             slides_count=8,
             guidance="Focus on reform impact.",
-            tone="formal",
         )
     )
     await slide_repository.claim(job_id, lease_token="worker-1", lease_seconds=300)

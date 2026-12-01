@@ -47,7 +47,6 @@ async def test_compatibility_task_routes_through_staged_workflow(tmp_path, monke
         document_ids=[document_id],
         slides_count=8,
         guidance="Summarize.",
-        tone="formal",
     )
 
     result = await task_module.generate_slides_task.original_func(payload)

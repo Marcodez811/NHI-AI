@@ -74,7 +74,6 @@ def _request() -> GenerateSlidesRequest:
         document_ids=[uuid4()],
         slides_count=5,
         guidance="Summarize the supplied material.",
-        tone="formal",
     )
 
 
@@ -153,7 +152,7 @@ async def test_recent_jobs_include_parked_jobs_with_only_list_row_fields():
     repository = InMemorySlideJobRepository()
     parked = SlideJob(
         id=uuid4(), title="Needs approval", document_ids=[str(uuid4())],
-        slides_count=5, guidance="", tone="formal",
+        slides_count=5, guidance="",
         status=JobStatus.AWAITING_INPUT.value, phase=AgentPhase.AWAITING_OUTLINE.value,
     )
     await repository.create(parked)

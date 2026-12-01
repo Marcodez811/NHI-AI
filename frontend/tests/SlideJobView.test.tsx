@@ -33,7 +33,6 @@ const job = (overrides: Partial<SlideJob> = {}): SlideJob => ({
         document_ids: [],
         slides_count: 8,
         guidance: "",
-        tone: "formal",
     },
     ...overrides,
 });

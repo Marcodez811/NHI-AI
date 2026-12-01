@@ -21,7 +21,6 @@ import type { AgentJobPhase } from "../../lib/api/agents";
 import { MAX_DOCUMENTS, type DocumentRead } from "../../lib/api/documents";
 import type { SlideJob, SlideJobSummary } from "../../lib/api/slides";
 import { slideDownloadUrl } from "../../lib/api/slides";
-import type { Tone } from "../../lib/workspace/types";
 import {
     documentDisplayName,
     extensionOf,
@@ -47,8 +46,6 @@ export function SlidesView({
     setCount,
     guidance,
     setGuidance,
-    tone,
-    setTone,
     job,
     phase,
     phaseHistory = [],
@@ -71,8 +68,6 @@ export function SlidesView({
     setCount: (value: number) => void;
     guidance: string;
     setGuidance: (value: string) => void;
-    tone: Tone;
-    setTone: (value: Tone) => void;
     job: SlideJob | null;
     phase: AgentJobClientPhase;
     phaseHistory?: AgentJobPhase[];
@@ -517,7 +512,7 @@ export function SlidesView({
                         <div>
                             <h2 className="font-semibold">生成設定</h2>
                             <p className="mt-1 text-sm text-muted-foreground">
-                                調整簡報標題、頁數與語氣。
+                                調整簡報標題與頁數。
                             </p>
                         </div>
 
@@ -528,8 +523,6 @@ export function SlidesView({
                             setCount={setCount}
                             guidance={guidance}
                             setGuidance={setGuidance}
-                            tone={tone}
-                            setTone={setTone}
                         />
 
                         {awaitingOutline && job && <OutlineReview jobId={job.job_id} onApproved={resumePolling} />}
