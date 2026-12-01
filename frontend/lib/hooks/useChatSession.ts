@@ -33,6 +33,8 @@ function newLocalId(prefix: string): string {
 }
 
 export type ToolStep = { tool: string; label: string; done: boolean };
+/** One entry of a turn's process, in the order it happened. */
+export type TraceItem = { kind: "reasoning"; text: string } | ({ kind: "tool" } & ToolStep);
 
 /**
  * One turn as rendered: server-shaped fields plus client-only streaming state.
@@ -41,7 +43,7 @@ export type ToolStep = { tool: string; label: string; done: boolean };
  */
 export type ChatTurn = ChatMessageRecord & {
     localKey: string;
-    toolSteps?: ToolStep[];
+    trace?: TraceItem[];
     pending?: boolean;
     errorText?: string;
     reasoningStartedAt?: number;
@@ -91,14 +93,22 @@ function finishReasoning(turn: ChatTurn): ChatTurn {
     };
 }
 
-/** Marks the oldest unfinished step of `tool` done, or appends a finished step if none is open. */
+/** Marks the oldest unfinished tool item of `tool` done, or appends a finished one if none is open. */
 function finishToolStep(turn: ChatTurn, tool: string, label: string): ChatTurn {
-    const steps = turn.toolSteps ?? [];
-    const index = steps.findIndex((step) => step.tool === tool && !step.done);
-    if (index === -1) return { ...turn, receivedEvent: true, toolSteps: [...steps, { tool, label, done: true }] };
-    const next = steps.slice();
-    next[index] = { ...next[index], label, done: true };
-    return { ...turn, receivedEvent: true, toolSteps: next };
+    const trace = turn.trace ?? [];
+    const index = trace.findIndex((item) => item.kind === "tool" && item.tool === tool && !item.done);
+    if (index === -1) return { ...turn, receivedEvent: true, trace: [...trace, { kind: "tool", tool, label, done: true }] };
+    const next = trace.slice();
+    next[index] = { kind: "tool", tool, label, done: true };
+    return { ...turn, receivedEvent: true, trace: next };
+}
+
+/** Appends reasoning text to the trailing reasoning item, or starts a new one after a tool step. */
+function appendReasoning(trace: TraceItem[] | undefined, text: string): TraceItem[] {
+    const items = trace ?? [];
+    const last = items[items.length - 1];
+    if (last?.kind === "reasoning") return [...items.slice(0, -1), { kind: "reasoning", text: last.text + text }];
+    return [...items, { kind: "reasoning", text }];
 }
 
 type TurnInput = { content: string; attachmentIds: string[]; displayText: string | null };
@@ -165,7 +175,7 @@ function newTurnPair(content: string, attachmentIds: string[], displayText: stri
             content: "",
             status: "complete",
             created_at: now,
-            toolSteps: [],
+            trace: [],
             pending: true,
             // Thinking starts when the message is sent, not when the first
             // reasoning chunk arrives: summaries often land in one burst just
@@ -457,6 +467,7 @@ export function useChatSession(sessionId: string | null, defaultModel?: string) 
                     onReasoningDelta: (text) => updateAssistant((turn) => ({
                         ...turn,
                         reasoning: (turn.reasoning ?? "") + text,
+                        trace: appendReasoning(turn.trace, text),
                         reasoningStartedAt: turn.reasoningStartedAt ?? Date.now(),
                         reasoningStreaming: !turn.answerStarted,
                         receivedEvent: true,
@@ -475,7 +486,7 @@ export function useChatSession(sessionId: string | null, defaultModel?: string) 
                     onToolStarted: (tool, label) => updateAssistant((turn) => ({
                         ...turn,
                         receivedEvent: true,
-                        toolSteps: [...(turn.toolSteps ?? []), { tool, label, done: false }],
+                        trace: [...(turn.trace ?? []), { kind: "tool", tool, label, done: false }],
                     })),
                     onToolFinished: (tool, label) => updateAssistant((turn) => finishToolStep(turn, tool, label)),
                     onSkillCard: (card: QaCard) => {

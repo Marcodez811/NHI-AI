@@ -5,7 +5,7 @@ import { Check, ChevronDown, CircleAlert, File as FileIcon, FileText, ImageIcon,
 import { MessageResponse } from "../ai-elements/message";
 import { Badge } from "../ui/badge";
 import { chatAttachmentContentUrl, type ChatAttachment } from "../../lib/api/chat";
-import type { ChatTurn, ToolStep } from "../../lib/hooks/useChatSession";
+import type { ChatTurn, ToolStep, TraceItem } from "../../lib/hooks/useChatSession";
 import { QaCardView, qaCardKey } from "./qa/QaCards";
 import type { QaController } from "./qa/QaCards";
 
@@ -38,44 +38,41 @@ function ToolStepRow({ step }: { step: ToolStep }) {
     );
 }
 
-function ToolSteps({ message }: { message: ChatTurn }) {
-    const steps = message.toolSteps ?? [];
-    if (!steps.length) return null;
-    if (message.pending && !message.answerStarted && !message.content) {
-        return (
-            <div className="mb-3 flex flex-col gap-1.5" aria-label="工具使用進度">
-                {steps.map((step, index) => <ToolStepRow key={index} step={step} />)}
-            </div>
-        );
-    }
-    return (
-        <details className="group mb-3 text-xs text-muted-foreground">
-            <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
-                <ChevronDown size={13} className="transition-transform group-open:rotate-180" aria-hidden="true" />
-                {toolSummary(steps)}
-            </summary>
-            <div className="mt-1 flex flex-col gap-1.5 pl-5">
-                {steps.map((step, index) => <ToolStepRow key={index} step={step} />)}
-            </div>
-        </details>
-    );
+/** Stored messages have no trace; their single reasoning string stands in for it. */
+function traceItems(message: ChatTurn): TraceItem[] {
+    if (message.trace?.length) return message.trace;
+    return message.reasoning ? [{ kind: "reasoning", text: message.reasoning }] : [];
 }
 
-function ReasoningBlock({ message }: { message: ChatTurn }) {
+/** Thinking and tool steps in the order they happened, in one collapsible block. */
+function ProcessBlock({ message }: { message: ChatTurn }) {
     const details = useRef<HTMLDetailsElement>(null);
+    const live = Boolean(message.pending && !message.answerStarted);
     useEffect(() => {
-        if (details.current) details.current.open = Boolean(message.reasoningStreaming);
-    }, [message.reasoningStreaming]);
-    if (!message.reasoning) return null;
+        if (details.current) details.current.open = live;
+    }, [live]);
+    const items = traceItems(message);
+    if (!items.length) return null;
+    const tools = items.filter((item): item is Extract<TraceItem, { kind: "tool" }> => item.kind === "tool");
+    const hasReasoning = items.some((item) => item.kind === "reasoning");
+    const summary = live ? "思考過程" : [
+        hasReasoning ? (message.reasoningDurationSeconds != null ? `思考了 ${message.reasoningDurationSeconds} 秒` : "思考過程") : "",
+        tools.length ? toolSummary(tools) : "",
+    ].filter(Boolean).join("・");
     return (
         <details ref={details} className="group mb-3 text-xs leading-6 text-muted-foreground">
             <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
                 <ChevronDown size={13} className="transition-transform group-open:rotate-180" aria-hidden="true" />
-                {message.reasoningStreaming ? "思考過程" : message.reasoningDurationSeconds != null
-                    ? `思考了 ${message.reasoningDurationSeconds} 秒` : "思考過程"}
+                {summary}
             </summary>
-            <div className="mt-1 break-words pl-5 [&_p]:my-1.5">
-                <MessageResponse>{message.reasoning}</MessageResponse>
+            <div className="mt-1 flex flex-col gap-1.5 pl-5" aria-label="思考與工具使用過程">
+                {items.map((item, index) => item.kind === "reasoning" ? (
+                    <div key={index} className="break-words [&_p]:my-1.5">
+                        <MessageResponse>{item.text}</MessageResponse>
+                    </div>
+                ) : (
+                    <ToolStepRow key={index} step={item} />
+                ))}
             </div>
         </details>
     );
@@ -182,13 +179,12 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
                                 {message.compacting && (
                                     <div role="status" className="mb-3 text-xs text-muted-foreground chat-shimmer">整理先前對話中…</div>
                                 )}
-                                <ReasoningBlock message={message} />
-                                <ToolSteps message={message} />
+                                <ProcessBlock message={message} />
                                 {message.content ? (
                                     <MessageResponse className={message.pending ? "chat-streaming-answer" : undefined} isAnimating={Boolean(message.pending)}>
                                         {message.content}
                                     </MessageResponse>
-                                ) : message.pending && !message.compacting && !message.reasoning && !(message.toolSteps?.length) ? (
+                                ) : message.pending && !message.compacting && !message.reasoning && !message.trace?.length ? (
                                     <div role="status" aria-live="polite" className="py-1 text-muted-foreground chat-shimmer">
                                         思考中…
                                     </div>

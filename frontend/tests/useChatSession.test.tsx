@@ -143,6 +143,32 @@ describe("useChatSession", () => {
         });
     });
 
+    it("keeps reasoning and tool steps interleaved in arrival order", async () => {
+        api.createChatSession.mockResolvedValue({
+            id: "new-session", title: "新對話", model: "gpt-6-astra", messages: [], attachments: [],
+        });
+        let handlers!: ChatStreamHandlers;
+        api.sendChatMessage.mockImplementation((_id, _payload, callbacks) => {
+            handlers = callbacks;
+            return new Promise<void>(() => {});
+        });
+        const { result } = renderHook(() => useChatSession(null, "gpt-6-astra"));
+        act(() => result.current.setDraft("請說明"));
+        act(() => { void result.current.send(); });
+        await waitFor(() => expect(api.sendChatMessage).toHaveBeenCalled());
+        act(() => handlers.onReasoningDelta?.("先"));
+        act(() => handlers.onReasoningDelta?.("查"));
+        act(() => handlers.onToolStarted?.("search_knowledge_base", "搜尋"));
+        act(() => handlers.onToolFinished?.("search_knowledge_base", "找到 2 筆"));
+        act(() => handlers.onReasoningDelta?.("再答"));
+        expect(result.current.messages[1].trace).toEqual([
+            { kind: "reasoning", text: "先查" },
+            { kind: "tool", tool: "search_knowledge_base", label: "找到 2 筆", done: true },
+            { kind: "reasoning", text: "再答" },
+        ]);
+        expect(result.current.messages[1].reasoning).toBe("先查再答");
+    });
+
     it("stops reasoning and compaction on interruption", async () => {
         api.createChatSession.mockResolvedValue({
             id: "new-session", title: "新對話", model: "gpt-6-astra", messages: [], attachments: [],

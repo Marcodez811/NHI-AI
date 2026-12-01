@@ -73,17 +73,17 @@ describe("ChatMessageList", () => {
     });
 
     it("collapses tools when answer starts or turn ends and counts each mapped tool once per call", () => {
-        const toolSteps = [
-            { tool: "search_knowledge_base", label: "搜尋知識庫：藥費", done: true },
-            { tool: "search_knowledge_base", label: "找到 6 筆資料", done: true },
-            { tool: "read_attachment", label: "讀取附件：公文.pdf", done: false },
-            { tool: "open_attachment", label: "重新開啟附件：公文.pdf", done: true },
-            { tool: "future_tool", label: "已完成", done: true },
-        ];
-        const view = render(<ChatMessageList messages={[assistant({ pending: true, toolSteps })]} />);
-        expect(screen.getByLabelText("工具使用進度")).toBeInTheDocument();
+        const trace = [
+            { kind: "tool", tool: "search_knowledge_base", label: "搜尋知識庫：藥費", done: true },
+            { kind: "tool", tool: "search_knowledge_base", label: "找到 6 筆資料", done: true },
+            { kind: "tool", tool: "read_attachment", label: "讀取附件：公文.pdf", done: false },
+            { kind: "tool", tool: "open_attachment", label: "重新開啟附件：公文.pdf", done: true },
+            { kind: "tool", tool: "future_tool", label: "已完成", done: true },
+        ] as const;
+        const view = render(<ChatMessageList messages={[assistant({ pending: true, trace: [...trace] })]} />);
+        expect(screen.getByLabelText("思考與工具使用過程")).toBeInTheDocument();
         expect(screen.getByText("讀取附件：公文.pdf")).toHaveClass("chat-shimmer");
-        view.rerender(<ChatMessageList messages={[assistant({ pending: true, answerStarted: true, content: "結論", toolSteps })]} />);
+        view.rerender(<ChatMessageList messages={[assistant({ pending: true, answerStarted: true, content: "結論", trace: [...trace] })]} />);
         const summary = screen.getByText("已搜尋知識庫 2 次・已讀取附件 1 個・已重新開啟附件 1 個・已使用工具 1 次");
         const details = summary.closest("details")!;
         expect(details.open).toBe(false);
@@ -91,8 +91,20 @@ describe("ChatMessageList", () => {
         expect(details.open).toBe(true);
         expect(within(details).getByText("搜尋知識庫：藥費")).toBeInTheDocument();
         view.unmount();
-        render(<ChatMessageList messages={[assistant({ toolSteps })]} />);
+        render(<ChatMessageList messages={[assistant({ trace: [...trace] })]} />);
         expect(screen.getByText("已搜尋知識庫 2 次・已讀取附件 1 個・已重新開啟附件 1 個・已使用工具 1 次").closest("details")!.open).toBe(false);
+    });
+
+    it("renders reasoning and tool steps in the order they happened", () => {
+        render(<ChatMessageList messages={[assistant({ pending: true, trace: [
+            { kind: "reasoning", text: "第一段思考" },
+            { kind: "tool", tool: "search_knowledge_base", label: "搜尋藥費", done: true },
+            { kind: "reasoning", text: "第二段思考" },
+        ] })]} />);
+        const body = screen.getByLabelText("思考與工具使用過程");
+        const order = ["第一段思考", "搜尋藥費", "第二段思考"].map((text) => within(body).getByText(text));
+        expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it("places the compaction divider after the matching message only", () => {

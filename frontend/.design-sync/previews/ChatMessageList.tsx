@@ -31,9 +31,10 @@ export const Conversation = () => (
           id: "a1", localKey: "a1", role: "assistant", status: "complete", created_at,
           reasoning: "先找出各分區點值，再對照 113 年第 1 季的數字。",
           reasoningDurationSeconds: 6,
-          toolSteps: [
-            { tool: "search_knowledge_base", label: "分區點值", done: true },
-            { tool: "read_attachment", label: "114年第1季醫院總額執行報告.pdf", done: true },
+          trace: [
+            { kind: "reasoning", text: "先找出各分區點值，再對照 113 年第 1 季的數字。" },
+            { kind: "tool", tool: "search_knowledge_base", label: "分區點值", done: true },
+            { kind: "tool", tool: "read_attachment", label: "114年第1季醫院總額執行報告.pdf", done: true },
           ],
           content:
             "114 年第 1 季全國平均點值為 **0.9594 元/點**，高於 113 年同期的 0.9148。\n\n" +
@@ -57,7 +58,7 @@ export const Thinking = () => (
         {
           id: "a2", localKey: "a2", role: "assistant", status: "complete", created_at, content: "",
           pending: true, receivedEvent: true,
-          toolSteps: [{ tool: "search_knowledge_base", label: "離島住診加成", done: false }],
+          trace: [{ kind: "tool", tool: "search_knowledge_base", label: "離島住診加成", done: false }],
         },
       ] as never}
     />

@@ -833,6 +833,10 @@ class AgentsSdkChatEngine:
                         if safe:
                             yield ChatEvent(chat_event.type, {"text": safe})
                     else:
+                        if chat_event.type in ("tool_started", "tool_finished"):
+                            # Reasoning held back by the leak guard belongs before this tool step.
+                            if held := reasoning_stream.feed("", final=True):
+                                yield ChatEvent("reasoning_delta", {"text": held})
                         yield chat_event
                 while pending_cards:
                     yield pending_cards.pop(0)

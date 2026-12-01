@@ -669,6 +669,35 @@ async def test_split_internal_identifiers_never_reach_reasoning_or_answer(tmp_pa
     assert identifier not in reasoning + answer and unknown_id not in answer
 
 
+@pytest.mark.asyncio
+async def test_held_back_reasoning_is_flushed_before_the_next_tool_step(tmp_path):
+    runner = FakeRunner([
+        RawResponsesStreamEvent(data=SimpleNamespace(
+            type="response.reasoning_summary_text.delta", delta="先查 file-",
+        )),
+        RunItemStreamEvent(name="tool_called", item=SimpleNamespace(
+            tool_name="search_knowledge_base", call_id="call-1", raw_item=SimpleNamespace(arguments='{"query": "藥費"}'),
+            arguments='{"query": "藥費"}',
+        )),
+    ])
+    engine = AgentsSdkChatEngine(
+        document_repository=InMemoryDocumentRepository(),
+        vector_store_id_provider=lambda: None, attachment_storage=ChatAttachmentStorage(tmp_path),
+        client=FakeOpenAIClient([]), runner_factory=runner,
+    )
+    events = [
+        event async for event in engine.run_turn(
+            history=[], user_message=ChatMessage(session_id=uuid4(), role=ChatMessageRole.USER.value, content="請查"),
+            attachments=[], model="gpt-6-luna",
+        )
+    ]
+    types = [event.type for event in events]
+    started = types.index("tool_started")
+    before = "".join(e.data["text"] for e in events[:started] if e.type == "reasoning_delta")
+    assert before == "先查 file-"
+    assert "reasoning_delta" not in types[started:]
+
+
 def test_ordinary_words_that_look_like_id_prefixes_are_not_redacted():
     stream = _SafeStream([], [])
     text = "採用 file-based 儲存，比較 vs_old 方案"
