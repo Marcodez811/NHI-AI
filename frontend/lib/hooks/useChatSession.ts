@@ -113,11 +113,16 @@ function turnInput(
     attachments: ComposerAttachment[],
     blockers: { busy: boolean; uploadsPending: boolean },
 ): TurnInput | null {
+    // A streaming turn has already queued it (see `queueIfStreaming`), and `busy` may be stale on replay.
+    if (continuation) return continuationInput(continuation);
     if (blockers.busy) return null;
-    if (continuation) return { content: continuation.instruction, attachmentIds: [], displayText: continuation.label };
     const content = draft.trim();
     if (!content || blockers.uploadsPending) return null;
     return { content, attachmentIds: readyAttachmentIds(attachments), displayText: null };
+}
+
+function continuationInput(continuation: QaContinuation): TurnInput {
+    return { content: continuation.instruction, attachmentIds: [], displayText: continuation.label };
 }
 
 function messageRequest(input: TurnInput, model: string | null | undefined) {
@@ -263,6 +268,8 @@ export function useChatSession(sessionId: string | null, defaultModel?: string) 
 
     // Filled in below `startTurn`; confirms on a card continue the flow through it.
     const continueRef = useRef<((continuation: QaContinuation) => void) | null>(null);
+    /** A card confirm that landed while a turn was still streaming; it runs once that turn ends. */
+    const queuedContinuation = useRef<QaContinuation | null>(null);
     const onQaConfirmed = useCallback((continuation: QaContinuation) => continueRef.current?.(continuation), []);
     const qa = useQaSkill(activeSessionId, ensureSession, onQaConfirmed);
     qaRef.current = qa;
@@ -388,11 +395,26 @@ export function useChatSession(sessionId: string | null, defaultModel?: string) 
         }
     }, []);
 
+    /** Holds a card confirm made while a turn streams; true when it was queued. */
+    const queueIfStreaming = useCallback((continuation?: QaContinuation) => {
+        if (!continuation || !turnRunning.current) return false;
+        queuedContinuation.current = continuation;
+        return true;
+    }, []);
+
+    /** Replays a queued confirm once its turn ended, unless the user moved to another chat. */
+    const runQueued = useCallback((sessionId: string) => {
+        const queued = queuedContinuation.current;
+        queuedContinuation.current = null;
+        if (queued && activeSessionId.current === sessionId) continueRef.current?.(queued);
+    }, []);
+
     /**
      * Runs one turn. A `continuation` is an automatic follow-up (e.g. after a card confirm):
      * it never touches the composer draft or attachments and renders as a status line.
      */
     const startTurn = useCallback(async (continuation?: QaContinuation) => {
+        if (queueIfStreaming(continuation)) return;
         const input = turnInput(continuation, draft, attachments, { busy: busy || turnRunning.current, uploadsPending });
         if (!input) return;
         const { content, attachmentIds, displayText } = input;
@@ -490,7 +512,8 @@ export function useChatSession(sessionId: string | null, defaultModel?: string) 
             void refreshQa();
         }
         if (compacted) await syncCompactionMarker(targetId);
-    }, [attachments, busy, clearComposer, draft, ensureSession, model, refreshQa, sessionsCtx, syncCompactionMarker, uploadsPending]);
+        runQueued(targetId);
+    }, [attachments, busy, clearComposer, draft, ensureSession, model, queueIfStreaming, refreshQa, runQueued, sessionsCtx, syncCompactionMarker, uploadsPending]);
 
     const send = useCallback(() => startTurn(), [startTurn]);
     continueRef.current = (continuation) => { void startTurn(continuation); };

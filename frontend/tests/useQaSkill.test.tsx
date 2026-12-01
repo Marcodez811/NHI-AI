@@ -127,7 +127,7 @@ describe("useChatSession skill mode", () => {
             expect(api.sendChatMessage.mock.calls[1][1].display_text).toBe("✓ 已確認參考資料");
         });
 
-        it("does not continue on edits and never starts a second turn while streaming", async () => {
+        it("does not continue on edits, and queues a confirm made mid-stream until the turn ends", async () => {
             let finish: () => void = () => {};
             api.sendChatMessage.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
             qaApi.putQaQuestions.mockResolvedValue(workspace);
@@ -141,6 +141,9 @@ describe("useChatSession skill mode", () => {
             await waitFor(() => expect(api.sendChatMessage).toHaveBeenCalledTimes(1));
             await act(async () => { await result.current.qa.confirmOutline(2); });
             expect(api.sendChatMessage).toHaveBeenCalledTimes(1);
+            await act(async () => { finish(); });
+            await waitFor(() => expect(api.sendChatMessage).toHaveBeenCalledTimes(2));
+            expect(api.sendChatMessage.mock.calls[1][1].display_text).toBe("✓ 已確認第 2 題大綱");
             await act(async () => { finish(); });
         });
     });
