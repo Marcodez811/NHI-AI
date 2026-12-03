@@ -118,7 +118,9 @@ def get_chat_engine(
     )
 
 
-_TITLE_TIMEOUT_SECONDS = 10.0
+# Runs in the background after the reply, so it can wait for a slow model (Gemini 4 Hydrogen takes
+# ~5-15 s), but stays under the Next.js rewrite proxy's ~30 s idle cutoff.
+_TITLE_TIMEOUT_SECONDS = 25.0
 
 
 async def _generate_session_title(
