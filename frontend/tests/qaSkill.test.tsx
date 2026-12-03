@@ -113,6 +113,17 @@ describe("question card", () => {
         expect(qa.saveQuestions).toHaveBeenCalledWith([{ no: 1, text: "請說明A", note: "備註" }], true);
     });
 
+    it("shows a reply's card only after the reply has finished streaming", () => {
+        const qa = controller();
+        const streaming = { ...turn([card], "a2"), pending: true, status: "streaming" as ChatTurn["status"] };
+        const { rerender } = render(<ChatMessageList messages={[turn([card]), streaming]} qa={qa} />);
+        // The earlier card stays the actionable one while the new reply streams.
+        expect(screen.getAllByText("請說明A")).toHaveLength(1);
+        expect(screen.getByRole("button", { name: "確認" })).toBeInTheDocument();
+        rerender(<ChatMessageList messages={[turn([card]), { ...streaming, pending: false, status: "complete" }]} qa={qa} />);
+        expect(screen.getAllByText("請說明A")).toHaveLength(2);
+    });
+
     it("edits a question and saves without confirming", async () => {
         const qa = controller();
         render(<ChatMessageList messages={[turn([card])]} qa={qa} />);

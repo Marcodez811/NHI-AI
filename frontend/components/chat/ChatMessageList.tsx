@@ -153,9 +153,11 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
     compactedThroughMessageId?: string | null;
 }) {
     // Only the newest card of a kind (per question) is actionable; earlier snapshots are compact.
+    // A reply's cards appear once it has finished streaming, so a streaming reply's cards don't count yet.
     const newestCard = new Map<string, string>();
     let newestOutline = "";
-    messages.forEach((message) => (message.cards ?? []).forEach((card, index) => {
+    const replying = Boolean(messages.at(-1)?.pending);
+    messages.forEach((message) => !message.pending && (message.cards ?? []).forEach((card, index) => {
         const where = `${message.localKey}:${index}`;
         newestCard.set(qaCardKey(card), where);
         if (card.kind === "outline") newestOutline = where;
@@ -190,7 +192,7 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
                                     </div>
                                 ) : null}
                                 <SourceChips sources={message.sources} />
-                                {qa && message.cards?.map((card, index) => {
+                                {qa && !message.pending && message.cards?.map((card, index) => {
                                     const where = `${message.localKey}:${index}`;
                                     return (
                                         <QaCardView key={where} card={card} qa={qa} live={qa.workspace} onUploadFiles={onUploadFiles}
@@ -221,7 +223,7 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
                 </Fragment>
             ))}
             {/* The current Word export step, below the newest reply rather than inside an earlier turn. */}
-            {qa && newestOutline && <ExportSlot live={qa.workspace} qa={qa} />}
+            {qa && newestOutline && !replying && <ExportSlot live={qa.workspace} qa={qa} />}
         </div>
     );
 }
