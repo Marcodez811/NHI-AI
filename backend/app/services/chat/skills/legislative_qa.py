@@ -36,7 +36,7 @@ STAGES = ("questions", "documents", "evidence", "outline", "ready", "generating"
 STAGE_LABELS = {
     "questions": "需求解析（確認題目）",
     "documents": "資料輸入（挑選資料）",
-    "evidence": "資訊整理（數據、目的、現況、爭議、後續）",
+    "evidence": "資訊整理（數據、目的、現況、爭議、後續；整理卡片沒有確認按鈕，整理完就用 propose_outline 提出大綱）",
     "outline": "答題架構（確認大綱）",
     "ready": "大綱已全部確認（使用者可按「產生 Word 文件」下載）",
     "generating": "AI 正在撰寫 Word 文件（請稍候，不要再修改大綱）",
