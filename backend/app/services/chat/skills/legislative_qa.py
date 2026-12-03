@@ -699,7 +699,10 @@ def build_tools(
         await save(workspace)
         emit("evidence", evidence_card(workspace, question_no)["data"])
         tool_labels[ctx.tool_call_id] = f"記錄第 {question_no} 題整理"
-        return f"第 {question_no} 題的整理已記錄（{len(items)} 項），卡片已顯示。"
+        return (
+            f"第 {question_no} 題的整理已記錄（{len(items)} 項），卡片已顯示。整理卡片沒有確認按鈕："
+            "每一題都記錄完後，請直接用 propose_outline 提出大綱，不要叫使用者去按確認。"
+        )
 
     async def propose_outline(
         ctx: ToolContext,
