@@ -246,6 +246,19 @@ describe("整理 checkpoint", () => {
         expect(qa.confirmEvidence).toHaveBeenCalled();
     });
 
+    it("offers the go-ahead again when 整理 is redone after the outlines exist", async () => {
+        const outlineCard: QaCard = { kind: "outline", data: { question_no: 1, question_text: "題1", outline: outline() } };
+        const qa = controller({}, workspace({
+            stage: "outline",
+            questions: { items: [{ no: 1, text: "題1" }], confirmed: true },
+            evidence: { "1": EMPTY_EVIDENCE },
+        }));
+        const { rerender } = render(<ChatMessageList messages={[turn([evidence(1), outlineCard], "a1")]} qa={qa} />);
+        expect(screen.queryByRole("button", { name: "確認整理，開始擬定架構" })).not.toBeInTheDocument();
+        rerender(<ChatMessageList messages={[turn([evidence(1), outlineCard], "a1"), turn([evidence(1)], "a2")]} qa={qa} />);
+        expect(screen.getByRole("button", { name: "確認整理，開始擬定架構" })).toBeInTheDocument();
+    });
+
     it("hides the go-ahead while a question still has no 整理", () => {
         const qa = controller({}, workspace({
             stage: "evidence",

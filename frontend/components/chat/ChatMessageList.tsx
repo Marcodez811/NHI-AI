@@ -169,12 +169,15 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
     const newestCard = new Map<string, string>();
     let newestOutline = "";
     let newestEvidence = "";
+    // 整理 newer than every outline (first pass, or a redo after going back) still needs the user's go-ahead.
+    let evidenceTurn = -1;
+    let outlineTurn = -1;
     const replying = Boolean(messages.at(-1)?.pending);
-    messages.forEach((message) => !message.pending && (message.cards ?? []).forEach((card, index) => {
+    messages.forEach((message, turnIndex) => !message.pending && (message.cards ?? []).forEach((card, index) => {
         const where = `${message.localKey}:${index}`;
         newestCard.set(qaCardKey(card), where);
-        if (card.kind === "outline") newestOutline = where;
-        if (card.kind === "evidence") newestEvidence = where;
+        if (card.kind === "outline") [newestOutline, outlineTurn] = [where, turnIndex];
+        if (card.kind === "evidence") [newestEvidence, evidenceTurn] = [where, turnIndex];
     }));
     return (
         <div className="flex w-full min-w-0 flex-col gap-10">
@@ -211,7 +214,7 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
                                     return (
                                         <QaCardView key={where} card={card} qa={qa} live={qa.workspace} onUploadFiles={onUploadFiles}
                                             readOnly={newestCard.get(qaCardKey(card)) !== where}
-                                            showConfirmAll={newestOutline === where || newestEvidence === where} />
+                                            showConfirmAll={newestOutline === where || (newestEvidence === where && evidenceTurn > outlineTurn)} />
                                     );
                                 })}
                                 {message.status === "interrupted" && (

@@ -295,7 +295,7 @@ function EvidenceCard({ data, readOnly, live, qa, showConfirm }: {
     data: QaEvidenceCardData; readOnly: boolean; live: QaWorkspace | null; qa: QaController; showConfirm: boolean;
 }) {
     // The last 整理 card carries the go-ahead for 架構, while every question still waits at 整理.
-    const canConfirm = showConfirm && !readOnly && live?.stage === "evidence"
+    const canConfirm = showConfirm && !readOnly && (live?.stage === "evidence" || live?.stage === "outline")
         && live.questions.items.every((q) => live.evidence?.[String(q.no)]);
     return (
         <CardShell kind="evidence" readOnly={readOnly}>

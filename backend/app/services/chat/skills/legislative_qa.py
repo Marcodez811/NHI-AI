@@ -596,7 +596,10 @@ def rewind_guidance(outcome: RewindOutcome) -> str:
     if outcome.stage == "documents":
         return head + "資料挑選卡片已重新顯示，請使用者重新勾選、上傳並確認；確認前不要整理資料。"
     if outcome.stage == "evidence":
-        return head + f"請重新讀取資料並整理第 {nos} 題（record_evidence），然後用 propose_outline 重新提出大綱。"
+        return head + (
+            f"請重新讀取資料並整理第 {nos} 題（record_evidence），整理完就結束這一回合，"
+            "請使用者檢視後按「確認整理，開始擬定架構」或回覆「繼續」；使用者確認前不要呼叫 propose_outline。"
+        )
     return head + f"第 {nos} 題的大綱已改為待確認並顯示卡片；請依使用者的意見用 propose_outline 調整，或請使用者在卡片上確認。"
 
 
