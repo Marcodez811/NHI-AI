@@ -116,6 +116,7 @@ def get_chat_engine(
             "anthropic": settings.anthropic_api_key,
             "openai": settings.openai_api_key,
         },
+        max_turns=settings.chat_max_turns,
     )
 
 

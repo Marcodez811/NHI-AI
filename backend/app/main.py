@@ -161,6 +161,7 @@ def _chat_engine_from_database():
                 "anthropic": settings.anthropic_api_key,
                 "openai": settings.openai_api_key,
             },
+            max_turns=settings.chat_max_turns,
         )
         for session in get_session()
     )

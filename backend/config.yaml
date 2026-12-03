@@ -56,6 +56,7 @@ chat:
   default_model: gpt-6-luna
   timeout_seconds: 180
   stream_heartbeat_seconds: 10
+  max_turns: 40              # model calls per reply; 立院QA 整理 reads, searches and records per question
   compaction_threshold: 0.6   # fraction of the context window that triggers compaction
 agents:
   default_model: gpt-6-luna

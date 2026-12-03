@@ -35,6 +35,7 @@ YAML_FIELD_MAP: dict[tuple[str, ...], str] = {
     ("chat", "default_model"): "chat_default_model",
     ("chat", "timeout_seconds"): "chat_timeout_seconds",
     ("chat", "stream_heartbeat_seconds"): "chat_stream_heartbeat_seconds",
+    ("chat", "max_turns"): "chat_max_turns",
     ("chat", "compaction_threshold"): "chat_compaction_threshold",
     ("agents", "default_model"): "agent_default_model",
     ("agents", "default_reasoning_effort"): "agent_default_reasoning_effort",
@@ -220,6 +221,11 @@ class Settings(BaseSettings):
         default=10.0,
         gt=0,
         validation_alias=AliasChoices("CHAT_STREAM_HEARTBEAT_SECONDS"),
+    )
+    chat_max_turns: int = Field(
+        default=40,
+        gt=0,
+        validation_alias=AliasChoices("CHAT_MAX_TURNS"),
     )
     chat_timeout_seconds: float = Field(
         default=180.0,

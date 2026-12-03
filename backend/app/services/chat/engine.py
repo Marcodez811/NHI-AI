@@ -28,6 +28,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from agents import Agent, RunConfig, Runner
+from agents.exceptions import MaxTurnsExceeded
 from agents.model_settings import ModelSettings, Reasoning
 from agents.stream_events import RawResponsesStreamEvent, RunItemStreamEvent, StreamEvent
 from agents.tool import FunctionTool, function_tool
@@ -434,6 +435,18 @@ def _model_settings(model: str, effort: str = "medium") -> ModelSettings:
     return ModelSettings()
 
 
+def _turn_error(exc: Exception) -> ChatEvent:
+    """What the user sees when a turn fails mid-run."""
+
+    if isinstance(exc, MaxTurnsExceeded):
+        # Tool results are saved as they happen (e.g. the 立院QA workspace), so the user can pick up from here.
+        return ChatEvent("error", {
+            "code": "chat_max_turns",
+            "message": "這一步需要的步驟太多，已先暫停；已完成的部分都已保存，請輸入「繼續」接著做。",
+        })
+    return ChatEvent("error", {"code": "chat_unavailable", "message": "對話服務暫時無法使用，請稍後再試。"})
+
+
 def _log_provider_error(model: str, exc: Exception) -> None:
     """Record why a turn failed; the user only ever sees the generic message."""
 
@@ -460,6 +473,7 @@ class AgentsSdkChatEngine:
         litellm_api_keys: Mapping[str, SecretStr | None] | None = None,
         client: Any | None = None,
         runner_factory: Any = Runner,
+        max_turns: int = 40,
     ) -> None:
         self._document_repository = document_repository
         self._vector_store_id_provider = vector_store_id_provider
@@ -468,6 +482,7 @@ class AgentsSdkChatEngine:
         self._litellm_api_keys = litellm_api_keys or {}
         self._client = client
         self._runner_factory = runner_factory
+        self._max_turns = max_turns
 
     async def _search_client(self) -> Any:
         if self._client is None:
@@ -834,7 +849,9 @@ class AgentsSdkChatEngine:
             return
 
         try:
-            streamed = self._runner_factory.run_streamed(agent, input_items, run_config=run_config)
+            streamed = self._runner_factory.run_streamed(
+                agent, input_items, run_config=run_config, max_turns=self._max_turns,
+            )
             async for event in streamed.stream_events():
                 for chat_event in _translate_stream_event(
                     event, tool_labels, tool_call_names, attachment_names,
@@ -862,7 +879,7 @@ class AgentsSdkChatEngine:
                 finalize()
             while pending_cards:
                 yield pending_cards.pop(0)
-            yield ChatEvent("error", {"code": "chat_unavailable", "message": "對話服務暫時無法使用，請稍後再試。"})
+            yield _turn_error(exc)
             return
 
         for event_type, stream in (("reasoning_delta", reasoning_stream), ("text_delta", text_stream)):

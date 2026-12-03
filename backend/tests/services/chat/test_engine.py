@@ -479,6 +479,40 @@ async def test_run_turn_yields_an_error_event_when_the_model_run_fails(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_run_turn_passes_the_turn_cap_and_explains_when_it_is_hit(tmp_path):
+    from agents.exceptions import MaxTurnsExceeded
+
+    class CappedRunner:
+        def __init__(self) -> None:
+            self.max_turns = None
+
+        def run_streamed(self, agent, input, **kwargs):
+            self.max_turns = kwargs.get("max_turns")
+            raise MaxTurnsExceeded("Max turns (40) exceeded")
+
+    runner = CappedRunner()
+    engine = AgentsSdkChatEngine(
+        document_repository=InMemoryDocumentRepository(),
+        vector_store_id_provider=lambda: None,
+        attachment_storage=ChatAttachmentStorage(tmp_path),
+        client=FakeOpenAIClient([]),
+        runner_factory=runner,
+        max_turns=40,
+    )
+    user_message = ChatMessage(session_id=uuid4(), role=ChatMessageRole.USER.value, content="哈囉")
+
+    collected = [
+        event
+        async for event in engine.run_turn(history=[], user_message=user_message, attachments=[], model="gpt-6-luna")
+    ]
+
+    assert runner.max_turns == 40
+    assert collected[-1].type == "error"
+    assert collected[-1].data["code"] == "chat_max_turns"
+    assert "繼續" in collected[-1].data["message"]
+
+
+@pytest.mark.asyncio
 async def test_attachment_expires_after_three_user_messages_and_reopens_by_name_this_turn(tmp_path):
     storage = ChatAttachmentStorage(tmp_path)
     session_id, attachment_id = uuid4(), uuid4()
