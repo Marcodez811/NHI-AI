@@ -51,7 +51,7 @@ function renderComposer(over: Partial<React.ComponentProps<typeof ChatComposer>>
         onAttachFiles: vi.fn().mockResolvedValue([uploaded()]),
         onAttachExisting: vi.fn().mockResolvedValue(undefined),
         onRemoveAttachment: vi.fn(),
-        models: [], model: undefined, setModel: vi.fn(), modelsLoading: false,
+        models: [], model: undefined, setModel: vi.fn(), reasoningEffort: "medium", setReasoningEffort: vi.fn(), modelsLoading: false,
         busy: false, uploadsPending: false, onSend: vi.fn(), onStop: vi.fn(), ...over,
     };
     const view = render(<ChatComposer {...props} />);

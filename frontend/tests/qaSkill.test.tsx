@@ -57,7 +57,7 @@ const outline = (confirmed = false) => ({
 describe("composer skill entry", () => {
     function renderComposer(props: Partial<React.ComponentProps<typeof ChatComposer>> = {}) {
         render(<ChatComposer sessionId={null} draft="" setDraft={vi.fn()} attachments={[]} onAttachFiles={vi.fn()}
-            onRemoveAttachment={vi.fn()} models={[]} model={undefined} setModel={vi.fn()} modelsLoading={false}
+            onRemoveAttachment={vi.fn()} models={[]} model={undefined} setModel={vi.fn()} reasoningEffort="medium" setReasoningEffort={vi.fn()} modelsLoading={false}
             busy={false} uploadsPending={false} onSend={vi.fn()} onStop={vi.fn()} {...props} />);
     }
 

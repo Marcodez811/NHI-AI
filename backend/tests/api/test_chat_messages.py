@@ -68,13 +68,14 @@ class FakeChatEngine:
             await self.title_hook()
         return self.title_result
 
-    async def run_turn(self, *, history, user_message, attachments, model, summary=None):
+    async def run_turn(self, *, history, user_message, attachments, model, reasoning_effort="medium", summary=None):
         self.calls.append(
             {
                 "history": list(history),
                 "user_message": user_message,
                 "attachments": list(attachments),
                 "model": model,
+                "reasoning_effort": reasoning_effort,
                 "summary": summary,
             }
         )
@@ -355,7 +356,7 @@ async def test_client_disconnect_persists_an_interrupted_message():
         yield ChatEvent("text_delta", {"text": "不會送達"})  # pragma: no cover
 
     class SlowEngine:
-        async def run_turn(self, *, history, user_message, attachments, model, summary=None):
+        async def run_turn(self, *, history, user_message, attachments, model, reasoning_effort="medium", summary=None):
             async for event in slow_events():
                 yield event
 
@@ -625,3 +626,27 @@ async def test_title_endpoint_404s_for_an_unknown_session():
     with pytest.raises(HTTPException) as error:
         await generate_chat_session_title(uuid4(), InMemoryChatRepository(), FakeChatEngine([]))
     assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_reasoning_effort_is_passed_persisted_and_defaults_to_medium():
+    repository = InMemoryChatRepository()
+    session = await create_chat_session(ChatSessionCreate(), repository)
+    engine = FakeChatEngine([ChatEvent("text_delta", {"text": "好"})])
+
+    for effort in (None, "high", None):
+        body = ChatMessageCreate(content="哈囉", model="gpt-6.2-astra", reasoning_effort=effort)
+        await _collect_sse(await send_chat_message(session.id, body, repository, engine))
+
+    # Unset falls back to the saved value, and medium when nothing was ever saved.
+    assert [call["reasoning_effort"] for call in engine.calls] == ["medium", "high", "high"]
+    assert (await repository.get_session(session.id)).reasoning_effort == "high"
+
+
+def test_invalid_reasoning_effort_is_rejected_by_the_request_models():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ChatMessageCreate(content="哈囉", model="m", reasoning_effort="extreme")
+    with pytest.raises(ValidationError):
+        ChatSessionCreate(reasoning_effort="minimal")

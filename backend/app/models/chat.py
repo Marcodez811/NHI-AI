@@ -55,6 +55,10 @@ class ChatAttachmentStatus(StrEnum):
 # ── Tables ──────────────────────────────────────────────────────────────────
 
 
+ReasoningEffort = Literal["low", "medium", "high"]
+DEFAULT_REASONING_EFFORT: ReasoningEffort = "medium"
+
+
 class ChatSession(SQLModel, table=True):
     __tablename__ = "chat_sessions"
 
@@ -62,6 +66,8 @@ class ChatSession(SQLModel, table=True):
     title: str = Field(default=DEFAULT_SESSION_TITLE, max_length=255)
     # The last model used in this session; also the default for the next turn.
     model: str | None = Field(default=None, max_length=128)
+    # Thinking level (low/medium/high) for the next turn; None means medium.
+    reasoning_effort: str | None = Field(default=None, max_length=16)
     summary: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     summary_through_message_id: UUID | None = Field(default=None, nullable=True)
     # Sticky skill mode (``legislative_qa``); None is the ordinary chat.
@@ -234,6 +240,7 @@ class ChatSessionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model: str | None = None
+    reasoning_effort: ReasoningEffort | None = None
 
 
 class ChatSessionUpdate(BaseModel):
@@ -335,6 +342,7 @@ class ChatSessionDetail(BaseModel):
     id: UUID
     title: str
     model: str | None
+    reasoning_effort: ReasoningEffort | None = None
     skill: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -349,6 +357,7 @@ class ChatMessageCreate(BaseModel):
     content: str = PydanticField(min_length=1)
     attachment_ids: list[UUID] = PydanticField(default_factory=list)
     model: str
+    reasoning_effort: ReasoningEffort | None = None
     # Marks an automatic continuation turn; shown as a muted status line instead of a user bubble.
     display_text: str | None = PydanticField(default=None, max_length=120)
 

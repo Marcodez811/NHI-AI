@@ -1,4 +1,4 @@
-import type { ChatAttachment, ChatMessageRecord } from "../api/chat";
+import type { ChatAttachment, ChatMessageRecord, ChatReasoningEffort } from "../api/chat";
 import type { QaContinuation } from "./useQaSkill";
 
 /** Runtime key of the unsaved `/chat` page, before a session id exists. */
@@ -56,6 +56,7 @@ export type ChatRuntime = {
     draft: string;
     attachments: ComposerAttachment[];
     model: string | undefined;
+    reasoningEffort: ChatReasoningEffort;
     live: TurnLive;
 };
 
@@ -73,6 +74,7 @@ function createRuntime(loaded: boolean): ChatRuntime {
         draft: "",
         attachments: [],
         model: undefined,
+        reasoningEffort: "medium",
         live: { turnRunning: false, controller: null, queued: null },
     };
 }

@@ -106,6 +106,7 @@ class ChatEngine(Protocol):
         user_message: ChatMessage,
         attachments: Sequence[ChatAttachmentView],
         model: str,
+        reasoning_effort: str = "medium",
         summary: str | None = None,
         skill: SkillRuntime | None = None,
     ) -> AsyncIterator[ChatEvent]: ...
@@ -402,7 +403,7 @@ _OPENAI_REASONING_MODELS = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 _SECRET_PATTERN = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})")
 
 
-def _model_settings(model: str) -> ModelSettings:
+def _model_settings(model: str, effort: str = "medium") -> ModelSettings:
     """Ask every provider for reasoning so the UI can show 「思考過程」.
 
     OpenAI models stream reasoning *summaries*. LiteLLM models (Gemini, Claude)
@@ -417,14 +418,19 @@ def _model_settings(model: str) -> ModelSettings:
     LiteLLM must know the model as adaptive; ``tests/services/chat/test_engine.py``
     checks this for every Claude model in config.yaml. Needs LiteLLM >= 1.111.
 
-    "medium", not "low": verified live on 2026-09-29, Gemini 3.8 Flash at
-    ``thinkingLevel: low`` returns no thoughts at all.
+    ``effort`` is the per-chat thinking level (low/medium/high, default medium).
+    Live results, 2026-12-03: Gemini 4 Hydrogen accepts minimal/low/medium/high,
+    but at low and medium it sometimes returns no thought text (2 of 4 medium
+    runs empty); at high it always did. Gemini 3.8 Flash at low returns no
+    thoughts at all; medium and high do. GPT-6 Luna: low/medium/high work and
+    ``minimal`` is rejected with a 400, so it is not offered. Claude via LiteLLM
+    is untested (auth failed); LiteLLM maps low/medium/high.
     """
 
     if model.startswith(_OPENAI_REASONING_MODELS):
-        return ModelSettings(reasoning=Reasoning(summary="auto"))
+        return ModelSettings(reasoning=Reasoning(effort=effort, summary="auto"))
     if model.startswith("litellm/"):
-        return ModelSettings(reasoning=Reasoning(effort="medium"))
+        return ModelSettings(reasoning=Reasoning(effort=effort))
     return ModelSettings()
 
 
@@ -716,6 +722,7 @@ class AgentsSdkChatEngine:
         user_message: ChatMessage,
         attachments: Sequence[ChatAttachmentView],
         model: str,
+        reasoning_effort: str = "medium",
         summary: str | None = None,
         skill: SkillRuntime | None = None,
     ) -> AsyncIterator[ChatEvent]:
@@ -816,7 +823,7 @@ class AgentsSdkChatEngine:
             name="健保署 AI 助理",
             instructions=instructions,
             model=model,
-            model_settings=_model_settings(model),
+            model_settings=_model_settings(model, reasoning_effort),
             tools=tools,
         )
         try:

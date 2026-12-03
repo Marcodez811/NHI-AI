@@ -77,6 +77,30 @@ describe("useChatSession", () => {
         expect(result.current.busy).toBe(false);
     });
 
+    it("sends the chosen thinking level with the turn and loads a saved one", async () => {
+        api.fetchChatSession.mockResolvedValue({
+            id: "s1", title: "既有", model: "gpt-6-astra", reasoning_effort: "low",
+            compacted_through_message_id: null, created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z", messages: [], attachments: [],
+        });
+        api.sendChatMessage.mockImplementation(async (_id, _payload, handlers) => {
+            handlers.onDone?.("m1", "t", true);
+        });
+        const { result } = renderHook(() => useChatSession("s1"));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(result.current.reasoningEffort).toBe("low");
+
+        act(() => {
+            result.current.setReasoningEffort("high");
+            result.current.setDraft("問題");
+        });
+        await act(async () => {
+            await result.current.send();
+        });
+        expect(api.sendChatMessage).toHaveBeenCalledWith(
+            "s1", expect.objectContaining({ reasoning_effort: "high" }), expect.anything(), expect.anything());
+    });
+
     it("loads an existing session's history instead of creating one", async () => {
         api.fetchChatSession.mockResolvedValue({
             id: "s1",

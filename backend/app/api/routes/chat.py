@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from app.api.routes.artifacts import get_artifact_repository, get_artifact_storage
 from app.config import settings
 from app.models.chat import (
+    DEFAULT_REASONING_EFFORT,
     ChatAttachmentRead,
     ChatAttachmentSource,
     ChatAttachmentStatus,
@@ -242,13 +243,14 @@ async def create_chat_session(
     model_id = payload.model or chat_models.default_model_id()
     if chat_models.find_available_model(model_id) is None:
         raise _model_unavailable_error()
-    session = await repository.create_session(ChatSession(model=model_id))
+    session = await repository.create_session(ChatSession(model=model_id, reasoning_effort=payload.reasoning_effort))
     # The same shape as GET, so the client can use the new session (and its
     # model) without a second request.
     return ChatSessionDetail(
         id=session.id,
         title=session.title,
         model=session.model,
+        reasoning_effort=session.reasoning_effort,
         skill=session.skill,
         created_at=session.created_at,
         updated_at=session.updated_at,
@@ -273,6 +275,7 @@ async def get_chat_session(
         id=session.id,
         title=session.title,
         model=session.model,
+        reasoning_effort=session.reasoning_effort,
         skill=session.skill,
         created_at=session.created_at,
         updated_at=session.updated_at,
@@ -753,6 +756,7 @@ async def send_chat_message(
     selected_model = chat_models.find_available_model(payload.model)
     if selected_model is None:
         raise _model_unavailable_error()
+    effort = payload.reasoning_effort or session.reasoning_effort or DEFAULT_REASONING_EFFORT
 
     all_attachments = await _session_attachments(session_id, repository, document_repository)
     ready_by_id = {
@@ -851,6 +855,7 @@ async def send_chat_message(
                 user_message=user_message,
                 attachments=all_attachments,
                 model=payload.model,
+                reasoning_effort=effort,
                 summary=turn_summary,
                 **skill_kwargs,
             ):
@@ -910,6 +915,7 @@ async def send_chat_message(
                 )
             )
             session.model = payload.model
+            session.reasoning_effort = effort
             if is_first_message:
                 session.title = session_title_from_message(payload.content)
             await repository.update_session(session)

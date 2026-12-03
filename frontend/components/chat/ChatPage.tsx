@@ -100,6 +100,8 @@ export function ChatPage() {
                 models={chat.models}
                 model={chat.model}
                 setModel={chat.setModel}
+                reasoningEffort={chat.reasoningEffort}
+                setReasoningEffort={chat.setReasoningEffort}
                 modelsLoading={chat.modelsLoading}
                 busy={chat.busy}
                 uploadsPending={chat.uploadsPending}

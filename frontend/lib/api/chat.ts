@@ -52,6 +52,9 @@ export interface ChatMessageRecord {
     display_text?: string | null;
 }
 
+/** Per-chat thinking level (reasoning effort); the server treats an unset value as medium. */
+export type ChatReasoningEffort = "low" | "medium" | "high";
+
 export interface ChatSessionSummary {
     id: string;
     title: string;
@@ -61,6 +64,7 @@ export interface ChatSessionSummary {
 
 export interface ChatSessionDetail extends ChatSessionSummary {
     model: string;
+    reasoning_effort?: ChatReasoningEffort | null;
     created_at: string;
     compacted_through_message_id: string | null;
     messages: ChatMessageRecord[];
@@ -83,6 +87,7 @@ export interface ChatSendMessagePayload {
     content: string;
     attachment_ids: string[];
     model: string;
+    reasoning_effort?: ChatReasoningEffort;
     display_text?: string;
 }
 

@@ -16,6 +16,8 @@ const baseChat = {
     models: [],
     model: undefined,
     setModel: vi.fn(),
+    reasoningEffort: "medium",
+    setReasoningEffort: vi.fn(),
     modelsLoading: false,
     busy: false,
     uploadsPending: false,

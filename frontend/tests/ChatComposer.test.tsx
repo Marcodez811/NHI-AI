@@ -22,6 +22,8 @@ function renderComposer(overrides: Partial<React.ComponentProps<typeof ChatCompo
         models,
         model: "gpt-6-astra",
         setModel: vi.fn(),
+        reasoningEffort: "medium",
+        setReasoningEffort: vi.fn(),
         modelsLoading: false,
         busy: false,
         uploadsPending: false,

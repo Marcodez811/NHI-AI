@@ -787,6 +787,15 @@ def test_litellm_models_request_reasoning_so_thinking_can_stream():
     assert _model_settings("gpt-4o").reasoning is None
 
 
+def test_effort_reaches_the_model_settings_per_provider():
+    from app.services.chat.engine import _model_settings
+
+    assert _model_settings("litellm/gemini/gemini-3.8-flash", "high").reasoning.effort == "high"
+    openai = _model_settings("gpt-6-luna", "low").reasoning
+    assert (openai.effort, openai.summary) == ("low", "auto")
+    assert _model_settings("gpt-4o", "high").reasoning is None
+
+
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
 def test_litellm_sends_adaptive_thinking_for_every_configured_claude_model(effort):
     """Claude 4.6+ returns 400 on ``budget_tokens``; LiteLLM must map effort to

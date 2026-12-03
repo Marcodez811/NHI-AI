@@ -22,7 +22,8 @@ import type { UploadChoice } from "./UploadDestinationDialog";
 import { Textarea } from "../ui/textarea";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ChatModelPicker } from "./ChatModelPicker";
-import type { ChatAttachment, ChatModelOption } from "../../lib/api/chat";
+import { ChatEffortPicker } from "./ChatEffortPicker";
+import type { ChatAttachment, ChatModelOption, ChatReasoningEffort } from "../../lib/api/chat";
 import type { ComposerAttachment } from "../../lib/hooks/useChatSession";
 
 const ACCEPTED_FILE_TYPES = ".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp";
@@ -38,6 +39,8 @@ export function ChatComposer({
     models,
     model,
     setModel,
+    reasoningEffort,
+    setReasoningEffort,
     modelsLoading,
     busy,
     uploadsPending,
@@ -58,6 +61,8 @@ export function ChatComposer({
     models: ChatModelOption[];
     model: string | undefined;
     setModel: (value: string) => void;
+    reasoningEffort: ChatReasoningEffort;
+    setReasoningEffort: (value: ChatReasoningEffort) => void;
     modelsLoading: boolean;
     busy: boolean;
     uploadsPending: boolean;
@@ -199,6 +204,7 @@ export function ChatComposer({
                     />
                 </div>
                 <div data-slot="chat-composer-send-group" className="flex shrink-0 items-center gap-1.5">
+                    <ChatEffortPicker model={model} value={reasoningEffort} onValueChange={setReasoningEffort} />
                     <ChatModelPicker models={models} value={model} onValueChange={setModel} disabled={modelsLoading} />
                     <Button
                         type="button"

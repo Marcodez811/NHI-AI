@@ -6,7 +6,7 @@ import {
     createChatSession,
     fetchChatSession,
 } from "../api/chat";
-import type { ChatAttachment, ChatSessionDetail } from "../api/chat";
+import type { ChatAttachment, ChatReasoningEffort, ChatSessionDetail } from "../api/chat";
 import { parseQaCards } from "../api/qa";
 import { NEW_SESSION_KEY, createChatRuntimeStore } from "./chatRuntimeStore";
 import type { ChatRuntime, ChatRuntimeStore, ChatTurn, ComposerAttachment } from "./chatRuntimeStore";
@@ -42,11 +42,12 @@ function continuationInput(continuation: QaContinuation): TurnInput {
     return { content: continuation.instruction, attachmentIds: [], displayText: continuation.label };
 }
 
-function messageRequest(input: TurnInput, model: string | null | undefined) {
+function messageRequest(input: TurnInput, model: string | null | undefined, reasoningEffort: ChatReasoningEffort) {
     return {
         content: input.content,
         attachment_ids: input.attachmentIds,
         model: model ?? "",
+        reasoning_effort: reasoningEffort,
         ...(input.displayText ? { display_text: input.displayText } : {}),
     };
 }
@@ -111,6 +112,7 @@ function detailPatch(detail: ChatSessionDetail): Partial<ChatRuntime> {
         attachmentLookup: Object.fromEntries((detail.attachments ?? []).map((item) => [item.id, item])),
         compactedThroughMessageId: detail.compacted_through_message_id ?? null,
         model: detail.model,
+        reasoningEffort: detail.reasoning_effort ?? "medium",
     };
 }
 
@@ -285,7 +287,7 @@ export function useChatSession(sessionId: string | null, defaultModel?: string, 
         live.controller = controller;
         const compacted = await streamTurn({
             store, targetId, assistantKey: assistantTurn.localKey, controller,
-            request: messageRequest(input, store.get(targetId).model),
+            request: messageRequest(input, store.get(targetId).model, store.get(targetId).reasoningEffort),
             hooks: { onSkillCard: () => refreshQaFor(targetId), refreshSessions: () => sessionsCtx.refresh() },
         });
         settleTurn(targetId);
@@ -307,6 +309,10 @@ export function useChatSession(sessionId: string | null, defaultModel?: string, 
         store.update(keyRef.current, { model });
     }, [store]);
 
+    const setReasoningEffort = useCallback((reasoningEffort: ChatReasoningEffort) => {
+        store.update(keyRef.current, { reasoningEffort });
+    }, [store]);
+
     return {
         sessionId: viewKey === NEW_SESSION_KEY ? null : viewKey,
         messages: runtime.messages,
@@ -317,6 +323,8 @@ export function useChatSession(sessionId: string | null, defaultModel?: string, 
         setDraft,
         model: runtime.model,
         setModel,
+        reasoningEffort: runtime.reasoningEffort,
+        setReasoningEffort,
         loading: viewKey !== NEW_SESSION_KEY && !runtime.loaded && !runtime.loadError,
         loadError: runtime.loadError,
         sendError: runtime.sendError,
