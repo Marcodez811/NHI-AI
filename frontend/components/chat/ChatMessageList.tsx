@@ -8,6 +8,7 @@ import { chatAttachmentContentUrl, type ChatAttachment } from "../../lib/api/cha
 import type { ChatTurn, ToolStep, TraceItem } from "../../lib/hooks/useChatSession";
 import { ExportSlot, QaCardView, qaCardKey } from "./qa/QaCards";
 import type { QaController } from "./qa/QaCards";
+import type { QaCard } from "../../lib/api/qa";
 
 const TOOL_NAMES: Record<string, { action: string; unit: string }> = {
     search_knowledge_base: { action: "搜尋知識庫", unit: "次" },
@@ -143,6 +144,17 @@ function MessageAttachments({ ids, lookup, sessionId }: {
 
 const NO_ATTACHMENTS: Record<string, ChatAttachment> = {};
 
+const CARD_ORDER: Record<string, number> = { questions: 0, documents: 1, evidence: 2, outline: 3 };
+
+/** A reply's cards by stage, then question number (the model may call tools for questions out of order). */
+function orderedCards(cards: QaCard[] | null | undefined): { card: QaCard; index: number }[] {
+    const questionNo = (card: QaCard) => Number(card.data.question_no ?? 0);
+    return (cards ?? [])
+        .map((card, index) => ({ card, index }))
+        .sort((a, b) => (CARD_ORDER[a.card.kind] ?? 9) - (CARD_ORDER[b.card.kind] ?? 9)
+            || questionNo(a.card) - questionNo(b.card) || a.index - b.index);
+}
+
 export function ChatMessageList({ messages, compactedThroughMessageId, attachmentLookup = NO_ATTACHMENTS, sessionId, qa, onUploadFiles }: {
     /** 立院QA workspace controller; without it skill cards are not drawn. */
     qa?: QaController;
@@ -156,11 +168,13 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
     // A reply's cards appear once it has finished streaming, so a streaming reply's cards don't count yet.
     const newestCard = new Map<string, string>();
     let newestOutline = "";
+    let newestEvidence = "";
     const replying = Boolean(messages.at(-1)?.pending);
     messages.forEach((message) => !message.pending && (message.cards ?? []).forEach((card, index) => {
         const where = `${message.localKey}:${index}`;
         newestCard.set(qaCardKey(card), where);
         if (card.kind === "outline") newestOutline = where;
+        if (card.kind === "evidence") newestEvidence = where;
     }));
     return (
         <div className="flex w-full min-w-0 flex-col gap-10">
@@ -192,12 +206,12 @@ export function ChatMessageList({ messages, compactedThroughMessageId, attachmen
                                     </div>
                                 ) : null}
                                 <SourceChips sources={message.sources} />
-                                {qa && !message.pending && message.cards?.map((card, index) => {
+                                {qa && !message.pending && orderedCards(message.cards).map(({ card, index }) => {
                                     const where = `${message.localKey}:${index}`;
                                     return (
                                         <QaCardView key={where} card={card} qa={qa} live={qa.workspace} onUploadFiles={onUploadFiles}
                                             readOnly={newestCard.get(qaCardKey(card)) !== where}
-                                            showConfirmAll={newestOutline === where} />
+                                            showConfirmAll={newestOutline === where || newestEvidence === where} />
                                     );
                                 })}
                                 {message.status === "interrupted" && (

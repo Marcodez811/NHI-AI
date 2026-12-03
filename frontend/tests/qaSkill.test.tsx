@@ -32,6 +32,7 @@ function controller(overrides: Partial<QaController> = {}, ws: QaWorkspace | nul
         saveOutline: vi.fn().mockResolvedValue(undefined),
         confirmOutline: vi.fn().mockResolvedValue(undefined),
         confirmAllOutlines: vi.fn().mockResolvedValue(undefined),
+        confirmEvidence: vi.fn(),
         generation: { running: false, phase: null, error: null },
         startGeneration: vi.fn().mockResolvedValue(undefined),
         createOutlineDocument: vi.fn().mockResolvedValue(undefined),
@@ -220,6 +221,39 @@ describe("evidence card", () => {
         expect(screen.getByText("預算 10 億")).toBeInTheDocument();
         expect(screen.getByText("報告.pdf")).toBeInTheDocument();
         expect(screen.getByText("原文段落")).toBeInTheDocument();
+    });
+});
+
+const EMPTY_EVIDENCE = { figures: [], aim: [], status: [], dispute: [], next_steps: [] };
+
+describe("整理 checkpoint", () => {
+    const evidence = (n: number): QaCard => ({
+        kind: "evidence",
+        data: { question_no: n, question_text: `題${n}`, evidence: { figures: [], aim: [], status: [], dispute: [], next_steps: [] } },
+    });
+
+    it("puts the go-ahead on the last 整理 card once every question is recorded, and orders cards by question", async () => {
+        const qa = controller({}, workspace({
+            stage: "evidence",
+            questions: { items: [{ no: 1, text: "題1" }, { no: 2, text: "題2" }], confirmed: true },
+            evidence: { "1": EMPTY_EVIDENCE, "2": EMPTY_EVIDENCE },
+        }));
+        render(<ChatMessageList messages={[turn([evidence(2), evidence(1)])]} qa={qa} />);
+        const titles = screen.getAllByText(/第 [12] 題/).map((node) => node.textContent);
+        expect(titles[0]).toContain("第 1 題");
+        expect(screen.getAllByRole("button", { name: "確認整理，開始擬定架構" })).toHaveLength(1);
+        await userEvent.click(screen.getByRole("button", { name: "確認整理，開始擬定架構" }));
+        expect(qa.confirmEvidence).toHaveBeenCalled();
+    });
+
+    it("hides the go-ahead while a question still has no 整理", () => {
+        const qa = controller({}, workspace({
+            stage: "evidence",
+            questions: { items: [{ no: 1, text: "題1" }, { no: 2, text: "題2" }], confirmed: true },
+            evidence: { "1": EMPTY_EVIDENCE },
+        }));
+        render(<ChatMessageList messages={[turn([evidence(1)])]} qa={qa} />);
+        expect(screen.queryByRole("button", { name: "確認整理，開始擬定架構" })).not.toBeInTheDocument();
     });
 });
 

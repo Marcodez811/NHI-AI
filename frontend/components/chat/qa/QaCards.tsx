@@ -291,7 +291,12 @@ function DocumentsCard({ data, live, readOnly, qa, onUploadFiles }: {
 
 // ---------------------------------------------------------------- evidence
 
-function EvidenceCard({ data, readOnly }: { data: QaEvidenceCardData; readOnly: boolean }) {
+function EvidenceCard({ data, readOnly, live, qa, showConfirm }: {
+    data: QaEvidenceCardData; readOnly: boolean; live: QaWorkspace | null; qa: QaController; showConfirm: boolean;
+}) {
+    // The last 整理 card carries the go-ahead for 架構, while every question still waits at 整理.
+    const canConfirm = showConfirm && !readOnly && live?.stage === "evidence"
+        && live.questions.items.every((q) => live.evidence?.[String(q.no)]);
     return (
         <CardShell kind="evidence" readOnly={readOnly}>
             <details open={!readOnly} className="group">
@@ -328,6 +333,11 @@ function EvidenceCard({ data, readOnly }: { data: QaEvidenceCardData; readOnly: 
                     })}
                 </div>
             </details>
+            {canConfirm && (
+                <Button type="button" size="sm" className="self-start" onClick={qa.confirmEvidence}>
+                    確認整理，開始擬定架構
+                </Button>
+            )}
         </CardShell>
     );
 }
@@ -733,7 +743,7 @@ export function QaCardView({ card, live, readOnly, showConfirmAll, qa, onUploadF
         case "documents":
             return <DocumentsCard data={card.data as unknown as QaDocumentsCardData} live={live} readOnly={readOnly} qa={qa} onUploadFiles={onUploadFiles} />;
         case "evidence":
-            return <EvidenceCard data={card.data as unknown as QaEvidenceCardData} readOnly={readOnly} />;
+            return <EvidenceCard data={card.data as unknown as QaEvidenceCardData} readOnly={readOnly} live={live} qa={qa} showConfirm={showConfirmAll} />;
         case "outline":
             return <OutlineCard data={card.data as unknown as QaOutlineCardData} live={live} readOnly={readOnly} qa={qa} showConfirmAll={showConfirmAll} />;
     }

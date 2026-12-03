@@ -119,6 +119,13 @@ export function useQaSkill(
             instruction: `使用者已在卡片上確認了第 ${no} 題的答題大綱，請進行下一步（若還有未確認的題目，請提醒使用者）。`,
         });
     }, [act, onConfirmed]);
+    /** 整理 has no server state to confirm: the user's go-ahead just lets the model propose outlines. */
+    const confirmEvidence = useCallback(() => {
+        onConfirmed?.({
+            label: "✓ 已確認資訊整理",
+            instruction: "使用者已在卡片上確認了資訊整理，請用 propose_outline 為每一題提出答題大綱。",
+        });
+    }, [onConfirmed]);
     const confirmAllOutlines = useCallback(async () => {
         await act((id) => confirmAllQaOutlines(id));
         onConfirmed?.({ label: "✓ 已確認全部大綱", instruction: "使用者已在卡片上確認了全部題目的答題大綱，請進行下一步。" });
@@ -231,7 +238,7 @@ export function useQaSkill(
         saveQuestions,
         saveOutline,
         confirmOutline,
-        confirmAllOutlines,
+        confirmEvidence, confirmAllOutlines,
         generation,
         startGeneration,
         createOutlineDocument,

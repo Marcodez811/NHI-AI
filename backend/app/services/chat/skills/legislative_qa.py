@@ -36,7 +36,7 @@ STAGES = ("questions", "documents", "evidence", "outline", "ready", "generating"
 STAGE_LABELS = {
     "questions": "需求解析（確認題目）",
     "documents": "資料輸入（挑選資料）",
-    "evidence": "資訊整理（數據、目的、現況、爭議、後續；整理卡片沒有確認按鈕，整理完就用 propose_outline 提出大綱）",
+    "evidence": "資訊整理（數據、目的、現況、爭議、後續；整理完等使用者按「確認整理，開始擬定架構」或回覆「繼續」，才用 propose_outline 提出大綱）",
     "outline": "答題架構（確認大綱）",
     "ready": "大綱已全部確認（使用者可按「產生 Word 文件」下載）",
     "generating": "AI 正在撰寫 Word 文件（請稍候，不要再修改大綱）",
@@ -873,8 +873,9 @@ def build_tools(
         emit("evidence", evidence_card(workspace, question_no)["data"])
         tool_labels[ctx.tool_call_id] = f"記錄第 {question_no} 題整理"
         return (
-            f"第 {question_no} 題的整理已記錄（{len(items)} 項），卡片已顯示。整理卡片沒有確認按鈕："
-            "每一題都記錄完後，請直接用 propose_outline 提出大綱，不要叫使用者去按確認。"
+            f"第 {question_no} 題的整理已記錄（{len(items)} 項），卡片會在這一回合結束後顯示。"
+            "每一題都記錄完後就結束這一回合，請使用者檢視後按「確認整理，開始擬定架構」或回覆「繼續」；"
+            "使用者確認前不要呼叫 propose_outline。"
         )
 
     async def propose_outline(
