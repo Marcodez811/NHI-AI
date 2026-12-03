@@ -1,4 +1,5 @@
 import type { AgentNodeSnapshot } from "../../../lib/api/agents";
+import { serverTimeMs } from "../../../lib/datetime";
 import type { AgentAttemptView } from "./attempts";
 import { MetaValue } from "./MetaValue";
 import { formatElapsed, nodeLabel, statusLabel, statusTextClass } from "./format";
@@ -6,7 +7,7 @@ import { StatusIcon } from "./StatusIcon";
 
 function heartbeatLabel(value: string | null, now: number): string {
     if (!value) return "尚未收到";
-    const age = Math.max(0, now - new Date(value).valueOf());
+    const age = Math.max(0, now - serverTimeMs(value));
     if (!Number.isFinite(age)) return "時間無效";
     if (age > 30_000) return "30 秒以上未活動";
     return `${Math.floor(age / 1_000)} 秒前`;

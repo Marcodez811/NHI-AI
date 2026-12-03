@@ -1,4 +1,5 @@
 import type { AgentEvent, AgentNodeSnapshot } from "../../../lib/api/agents";
+import { serverTimeMs } from "../../../lib/datetime";
 
 export interface AgentAttemptView {
     nodeId: string;
@@ -13,8 +14,8 @@ const NODE_LIFECYCLE_EVENTS = new Set(["node_started", "node_completed", "node_f
 
 function elapsed(startedAt: string | null, finishedAt: string | null, now: number): number | null {
     if (!startedAt) return null;
-    const start = new Date(startedAt).valueOf();
-    const end = finishedAt ? new Date(finishedAt).valueOf() : now;
+    const start = serverTimeMs(startedAt);
+    const end = finishedAt ? serverTimeMs(finishedAt) : now;
     return Number.isNaN(start) || Number.isNaN(end) ? null : Math.max(0, end - start);
 }
 

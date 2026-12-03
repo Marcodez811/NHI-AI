@@ -1,4 +1,5 @@
 import type { AgentNodeSnapshot } from "../../../lib/api/agents";
+import { formatInAppZone, parseServerTime, serverTimeMs } from "../../../lib/datetime";
 
 const RUN_STATUS_LABELS: Record<string, string> = {
     queued: "排隊中",
@@ -67,23 +68,23 @@ export function eventLabel(eventType: string): string {
 
 export function formatDateTime(value?: string | null): string {
     if (!value) return "—";
-    const date = new Date(value);
-    if (Number.isNaN(date.valueOf())) return value;
-    return new Intl.DateTimeFormat("zh-TW", {
+    const date = parseServerTime(value);
+    if (!date) return value;
+    return formatInAppZone(date, {
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
         hour12: false,
-    }).format(date);
+    });
 }
 
 export function formatElapsed(durationMs?: number | null, startedAt?: string | null, finishedAt?: string | null, now = Date.now()): string {
     let value: number | null = null;
     if (startedAt) {
-        const end = finishedAt ? new Date(finishedAt).valueOf() : now;
-        const start = new Date(startedAt).valueOf();
+        const end = finishedAt ? serverTimeMs(finishedAt) : now;
+        const start = serverTimeMs(startedAt);
         if (!Number.isNaN(start) && !Number.isNaN(end)) value = Math.max(0, end - start);
     }
     if (value === null) value = durationMs ?? null;

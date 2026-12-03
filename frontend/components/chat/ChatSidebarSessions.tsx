@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { appZoneParts, parseServerTime } from "@/lib/datetime"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { MoreHorizontal, Pencil, Trash2 } from "lucide-react"
@@ -25,13 +26,14 @@ function isMeaningfulTitle(title: string | null | undefined): title is string {
 }
 
 function shortDate(iso: string | undefined): string {
-  const date = iso ? new Date(iso) : null
-  if (!date || Number.isNaN(date.getTime())) return ""
+  const date = parseServerTime(iso)
+  if (!date) return ""
   const days = Math.floor((Date.now() - date.getTime()) / 86_400_000)
   if (days < 1) return "今天"
   if (days < 2) return "昨天"
   if (days < 7) return `${days} 天前`
-  return `${date.getMonth() + 1}/${date.getDate()}`
+  const { month, day } = appZoneParts(date)
+  return `${month}/${day}`
 }
 
 /** The recent-conversation list shown under the sidebar's 「最近對話」 section header. */

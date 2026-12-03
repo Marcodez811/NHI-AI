@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { formatInAppZone, parseServerTime } from "../../lib/datetime";
 import { Button } from "../ui/button";
 
 import type {
@@ -19,23 +20,14 @@ export function formatBytes(value?: number | null): string {
 
 export function formatDate(value?: string | null): string {
     if (!value) return "—";
-    const date = new Date(value);
-    return Number.isNaN(date.valueOf())
-        ? value
-        : new Intl.DateTimeFormat("zh-TW", { dateStyle: "medium" }).format(
-              date,
-          );
+    const date = parseServerTime(value);
+    return date ? formatInAppZone(date, { dateStyle: "medium" }) : value;
 }
 
 export function formatDateTime(value?: string | null): string {
     if (!value) return "—";
-    const date = new Date(value);
-    return Number.isNaN(date.valueOf())
-        ? value
-        : new Intl.DateTimeFormat("zh-TW", {
-              dateStyle: "medium",
-              timeStyle: "short",
-          }).format(date);
+    const date = parseServerTime(value);
+    return date ? formatInAppZone(date, { dateStyle: "medium", timeStyle: "short" }) : value;
 }
 
 export function statusLabel(status: DocumentStatus): string {

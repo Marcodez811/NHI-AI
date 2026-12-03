@@ -141,7 +141,7 @@ describe("QaPreviewPanel", () => {
         await screen.findByText("一、成效數據：");
         expect(screen.getByRole("link", { name: /下載 Word/ })).toHaveAttribute("href", "/api/v1/artifacts/v1/download");
         await userEvent.click(screen.getByRole("combobox", { name: "切換版本" }));
-        await userEvent.click(await screen.findByRole("option", { name: /修訂.*11\/24 05:00/ }));
+        await userEvent.click(await screen.findByRole("option", { name: /修訂.*11\/24 13:00/ }));
         expect(onSelect).toHaveBeenCalledWith("v2");
         await userEvent.click(screen.getByRole("button", { name: "關閉預覽" }));
         expect(onClose).toHaveBeenCalled();
@@ -155,7 +155,7 @@ describe("QaPreviewPanel", () => {
         const changed = await screen.findByText("本署點值為 0.9594。");
         await waitFor(() => expect(changed.closest("[data-qa-paragraph]")).toHaveAttribute("data-changed", "true"));
         expect(screen.getByText("第二段短答。").closest("[data-qa-paragraph]")).not.toHaveAttribute("data-changed");
-        expect(screen.getByText(/標示處為相較 11\/24 03:30 版本修改的段落（語氣肯定）/)).toBeInTheDocument();
+        expect(screen.getByText(/標示處為相較 11\/24 11:30 版本修改的段落（語氣肯定）/)).toBeInTheDocument();
     });
 
     it("revises the current question and part with the typed instruction", async () => {

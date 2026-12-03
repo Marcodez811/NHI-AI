@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { appZoneParts, parseServerTime, serverTimeMs } from "../../../lib/datetime";
 import type { ReactNode } from "react";
 import { Check, ChevronDown, CircleAlert, Download, FileText, Loader2, Plus, Trash2, Upload } from "lucide-react";
 import { ApiError } from "../../../lib/api/client";
@@ -463,7 +464,7 @@ export function GenerationStatus({ phase, startedAt, revision = false }: {
         const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
     }, []);
-    const parsed = startedAt ? new Date(startedAt).getTime() : Number.NaN;
+    const parsed = serverTimeMs(startedAt);
     const started = Number.isNaN(parsed) ? fallback : parsed;
     const current = PHASE_STEP[phase ?? "queued"] ?? 0;
     return (
@@ -565,10 +566,11 @@ function IssueList({ issues, version, qa }: { issues: QaIssue[]; version: QaVers
 }
 
 export function versionTime(createdAt: string): string {
-    const date = new Date(createdAt);
-    if (!createdAt || Number.isNaN(date.getTime())) return "";
+    const date = parseServerTime(createdAt);
+    if (!date) return "";
+    const { month, day, hour, minute } = appZoneParts(date);
     const pad = (value: number) => String(value).padStart(2, "0");
-    return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    return `${month}/${day} ${pad(hour)}:${pad(minute)}`;
 }
 
 /** Verification result of an AI version: the open issues toggle, or a quiet pass. Outline versions show nothing. */

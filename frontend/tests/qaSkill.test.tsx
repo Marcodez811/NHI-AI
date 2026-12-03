@@ -290,7 +290,7 @@ describe("outline card", () => {
         ];
         const qa = controller({ previewId: "a1" }, workspace({ stage: "ready", outline: { "1": outline(true) }, versions }));
         render(<ChatMessageList messages={[turn([card(1)])]} qa={qa} />);
-        expect(screen.getByText(/修訂自 11\/24 03:30：第 3 題簡答改肯定/)).toBeInTheDocument();
+        expect(screen.getByText(/修訂自 11\/24 11:30：第 3 題簡答改肯定/)).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "預覽 原版" })).toHaveAttribute("aria-pressed", "true");
         await userEvent.click(screen.getByRole("button", { name: "預覽 修訂版" }));
         expect(qa.openPreview).toHaveBeenCalledWith("a2");
