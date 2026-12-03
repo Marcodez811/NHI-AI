@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
@@ -29,6 +29,7 @@ from app.models.chat import (
     ChatAttachmentKind,
     ChatMessage,
     ChatMessageCreate,
+    ChatMessageRead,
     ChatMessageRole,
     ChatMessageStatus,
     ChatModelOption,
@@ -175,6 +176,17 @@ async def _session_attachments(
     return views
 
 
+async def _auto_use_documents(session_id: UUID, repository: ChatRepository, views: list[ChatAttachmentView]) -> None:
+    """立院QA: a document added after 資料 was confirmed is usable at once (docs/12_3 bug 1)."""
+
+    stored = await repository.get_qa_workspace(session_id)
+    if stored is None or not (stored.documents or {}).get("confirmed"):
+        return
+    workspace = qa.clone(stored)
+    if any([qa.add_used_document(workspace, view) for view in views]):
+        await repository.save_qa_workspace(workspace)
+
+
 @router.get("/chat/models", response_model=ChatModelsResponse)
 async def list_chat_models() -> ChatModelsResponse:
     models = chat_models.list_visible_models()
@@ -303,7 +315,9 @@ async def upload_chat_attachment(
         )
     )
     await repository.link_file(session_id, user_file.id)
-    return as_chat_attachment_read(as_chat_attachment_view(user_file, session_id))
+    view = as_chat_attachment_view(user_file, session_id)
+    await _auto_use_documents(session_id, repository, [view])
+    return as_chat_attachment_read(view)
 
 
 @router.get("/chat/sessions/{session_id}/attachments/{attachment_id}/content")
@@ -360,7 +374,9 @@ async def link_chat_files(
         files.append(user_file)
     for user_file in files:
         await repository.link_file(session_id, user_file.id)
-    return [as_chat_attachment_read(as_chat_attachment_view(user_file, session_id)) for user_file in files]
+    views = [as_chat_attachment_view(user_file, session_id) for user_file in files]
+    await _auto_use_documents(session_id, repository, views)
+    return [as_chat_attachment_read(view) for view in views]
 
 
 @router.delete("/chat/sessions/{session_id}/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -401,7 +417,9 @@ async def attach_chat_documents(
         documents.append(document)
     for document in documents:
         await repository.link_document(session_id, document.id)
-    return [as_chat_attachment_read(_document_view(session_id, document)) for document in documents]
+    views = [_document_view(session_id, document) for document in documents]
+    await _auto_use_documents(session_id, repository, views)
+    return [as_chat_attachment_read(view) for view in views]
 
 
 @router.delete("/chat/sessions/{session_id}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -460,6 +478,18 @@ class QaDocumentsConfirm(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     attachment_ids: list[UUID] = PydanticField(min_length=1)
+
+
+class QaRewindRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stage: Literal["questions", "documents", "evidence", "outline"]
+    question_nos: list[int] | None = None
+
+
+class QaRewindRead(BaseModel):
+    workspace: QaWorkspaceRead
+    message: ChatMessageRead
 
 
 class QaOutlineUpdate(qa.OutlineInput):
@@ -584,6 +614,33 @@ async def confirm_all_qa_outlines(
     except qa.QaError as error:
         raise _qa_http_error(error) from error
     return await _save_qa(workspace, repository)
+
+
+@router.post("/chat/sessions/{session_id}/qa/rewind", response_model=QaRewindRead)
+async def rewind_qa_stage(
+    session_id: UUID,
+    payload: QaRewindRequest,
+    repository: Annotated[ChatRepository, Depends(get_chat_repository)],
+    document_repository: Annotated[DocumentRepository, Depends(get_chat_document_repository)] = None,
+) -> QaRewindRead:
+    """Reopen an earlier stage; posts a model-free assistant message carrying the fresh cards."""
+
+    workspace = await _load_qa(session_id, repository)
+    attachments = await _session_attachments(session_id, repository, document_repository)
+    try:
+        outcome = qa.rewind(workspace, payload.stage, payload.question_nos, attachments)
+    except qa.QaError as error:
+        raise _qa_http_error(error) from error
+    read = await _save_qa(workspace, repository)
+    message = await repository.create_message(
+        ChatMessage(
+            session_id=session_id,
+            role=ChatMessageRole.ASSISTANT.value,
+            content=f"↩ 已回到「{outcome.label}」",
+            cards=outcome.cards,
+        )
+    )
+    return QaRewindRead(workspace=read, message=as_chat_message_read(message))
 
 
 class QaDocumentRequest(BaseModel):

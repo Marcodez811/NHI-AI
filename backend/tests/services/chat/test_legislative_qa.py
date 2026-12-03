@@ -427,7 +427,7 @@ async def test_skill_tools_instructions_and_workspace_context_only_in_skill_mode
     agent, items = runner.calls[-1]
     assert {t.name for t in agent.tools} == {
         "search_knowledge_base", "read_attachment", "find_in_attachment", "set_questions", "suggest_documents", "describe_documents",
-        "record_evidence", "propose_outline", "revise_document",
+        "record_evidence", "propose_outline", "revise_document", "rewind_stage",
     }
     assert agent.instructions.startswith(BASE_INSTRUCTIONS) and "立院QA" in agent.instructions
     assert "民國年" in agent.instructions
@@ -584,3 +584,233 @@ def test_a_person_editing_the_outline_is_not_blocked_by_the_number_check():
     qa.apply_evidence(workspace, 1, [_item("加計50%", "重度級加計50%")], [attached])
     qa.apply_outline(workspace, 1, qa.OutlineInput(short=["加計10%至50%"]), confirmed=True)
     assert workspace.outline["1"]["confirmed"] is True
+
+
+# ── Stage rewind (docs/12_3_qa_stage_rewind_plan.md) ───────────────────────
+
+
+def _ready_workspace(extra_docs=()):
+    """Two questions, 資料 confirmed on 甲 (+ extras), evidence from 甲 on both, both outlines confirmed."""
+
+    doc = _attachment("文件甲")
+    docs = [doc, *extra_docs]
+    workspace = qa.new_workspace(uuid4())
+    qa.apply_questions(workspace, [qa.QuestionEdit(text="甲"), qa.QuestionEdit(text="乙")], confirmed=True)
+    qa.confirm_documents(workspace, docs, [item.id for item in docs])
+    for no in (1, 2):
+        qa.apply_evidence(workspace, no, [_item("急診加成", "急診加成")], docs)
+        qa.apply_outline(workspace, no, qa.OutlineInput(short=["x"]))
+    qa.confirm_all_outlines(workspace)
+    return workspace, docs
+
+
+def test_rewind_questions_unconfirms_only_the_questions_and_keeps_everything():
+    workspace, docs = _ready_workspace()
+    outcome = qa.rewind(workspace, "questions", None, docs)
+    assert qa.recompute_stage(workspace) == "questions" and outcome.cards[0]["kind"] == "questions"
+    assert sorted(workspace.outline) == ["1", "2"] and sorted(workspace.evidence) == ["1", "2"]
+    assert workspace.documents["confirmed"] is True
+    # Unchanged questions re-confirm without touching anything; a new one reopens 資料 (selection kept).
+    edits = [qa.QuestionEdit(no=1, text="甲"), qa.QuestionEdit(no=2, text="乙")]
+    qa.apply_questions(workspace, edits, confirmed=True)
+    assert workspace.documents["confirmed"] is True and qa.recompute_stage(workspace) == "ready"
+    qa.rewind(workspace, "questions", None, docs)
+    qa.apply_questions(workspace, [*edits, qa.QuestionEdit(text="丙")], confirmed=True)
+    assert workspace.documents["confirmed"] is False and len(workspace.documents["used"]) == 1
+    assert qa.recompute_stage(workspace) == "documents" and sorted(workspace.outline) == ["1", "2"]
+
+
+def test_reconfirming_a_reworded_question_reopens_documents_and_drops_its_content():
+    workspace, docs = _ready_workspace()
+    qa.rewind(workspace, "questions", None, docs)
+    qa.apply_questions(
+        workspace, [qa.QuestionEdit(no=1, text="甲"), qa.QuestionEdit(no=2, text="乙改")], confirmed=True,
+    )
+    assert workspace.documents["confirmed"] is False
+    assert sorted(workspace.outline) == ["1"] and sorted(workspace.evidence) == ["1"]
+
+
+def test_rewind_documents_keeps_used_and_content_and_stage_is_documents():
+    workspace, docs = _ready_workspace()
+    outcome = qa.rewind(workspace, "documents", None, docs)
+    card = outcome.cards[0]
+    assert card["kind"] == "documents" and card["data"]["confirmed"] is False
+    assert card["data"]["used"] == [str(docs[0].id)]
+    assert [c["id"] for c in card["data"]["items"][0]["candidates"]] == [str(docs[0].id)]  # attachment fallback
+    assert workspace.documents["confirmed"] is False and len(workspace.documents["used"]) == 1
+    assert qa.recompute_stage(workspace) == "documents"
+    assert sorted(workspace.evidence) == ["1", "2"] and workspace.outline["1"]["confirmed"] is True
+
+
+def test_documents_card_is_rebuilt_from_stored_candidates():
+    workspace, docs = _ready_workspace()
+    stored = [{"question_no": 1, "question_text": "甲", "candidates": [
+        {"id": str(docs[0].id), "name": "文件甲", "snippet": "s", "attached": False, "reason": "r"},
+        {"id": str(uuid4()), "name": "文件乙", "snippet": "", "attached": True},
+    ]}]
+    workspace.documents = {**workspace.documents, "candidates": stored}
+    card = qa.documents_card(workspace, docs)
+    flags = [c["attached"] for c in card["data"]["items"][0]["candidates"]]
+    assert flags == [True, False] and card["data"]["items"][0]["candidates"][0]["reason"] == "r"
+    assert qa.to_read(workspace)["documents"]["candidates"] == stored
+
+
+def test_reconfirming_documents_drops_evidence_of_removed_ones_and_marks_stale_only_those():
+    other = _attachment("文件乙")
+    workspace, docs = _ready_workspace(extra_docs=[other])
+    qa.apply_evidence(workspace, 2, [qa.EvidenceItemInput(field="aim", text="目的", source_name="文件乙", quote="目的")], docs)
+    qa.confirm_all_outlines(workspace)
+    qa.rewind(workspace, "documents", None, docs)
+    qa.confirm_documents(workspace, docs, [docs[0].id])  # 乙 removed
+    assert workspace.evidence["2"]["aim"] == [] and workspace.evidence["2"]["figures"]
+    assert workspace.outline["2"]["confirmed"] is False and workspace.outline["2"]["stale_reason"] == "documents"
+    assert workspace.outline["1"]["confirmed"] is True and workspace.outline["1"]["stale_reason"] is None
+
+    # Dropping the only document of a question's evidence deletes its entry.
+    workspace.documents = {**workspace.documents, "confirmed": False}
+    qa.confirm_documents(workspace, docs, [docs[0].id])  # nothing removed: no change
+    assert sorted(workspace.evidence) == ["1", "2"]
+
+
+def test_added_documents_change_nothing_on_reconfirm():
+    workspace, docs = _ready_workspace()
+    extra = _attachment("文件丙")
+    qa.rewind(workspace, "documents", None, [*docs, extra])
+    qa.confirm_documents(workspace, [*docs, extra], [docs[0].id, extra.id])
+    assert all(entry["confirmed"] and entry["stale_reason"] is None for entry in workspace.outline.values())
+    assert sorted(workspace.evidence) == ["1", "2"] and qa.recompute_stage(workspace) == "ready"
+
+
+def test_rewind_evidence_marks_the_chosen_outlines_stale_and_keeps_evidence():
+    workspace, docs = _ready_workspace()
+    outcome = qa.rewind(workspace, "evidence", [2], docs)
+    assert [c["data"]["question_no"] for c in outcome.cards] == [2]
+    assert workspace.outline["2"]["confirmed"] is False and workspace.outline["2"]["stale_reason"] == "evidence"
+    assert workspace.outline["1"]["confirmed"] is True and sorted(workspace.evidence) == ["1", "2"]
+    assert qa.recompute_stage(workspace) == "outline"
+    qa.rewind(workspace, "evidence", None, docs)
+    assert all(not e["confirmed"] and e["stale_reason"] == "evidence" for e in workspace.outline.values())
+    with pytest.raises(qa.QaError):
+        qa.rewind(workspace, "evidence", [9], docs)
+
+
+def test_rewind_outline_unconfirms_without_a_stale_mark_and_confirm_clears_staleness():
+    workspace, docs = _ready_workspace()
+    outcome = qa.rewind(workspace, "outline", None, docs)
+    assert len(outcome.cards) == 2 and all(e["confirmed"] is False for e in workspace.outline.values())
+    assert all(e["stale_reason"] is None for e in workspace.outline.values())
+    qa.rewind(workspace, "evidence", [1], docs)
+    assert qa.outline_card(workspace, 1)["data"]["outline"]["stale_reason"] == "evidence"
+    qa.confirm_outline(workspace, 1)
+    assert workspace.outline["1"]["stale_reason"] is None
+    qa.rewind(workspace, "evidence", [1], docs)
+    qa.apply_outline(workspace, 1, qa.OutlineInput(short=["改"]))  # a user edit clears it too
+    assert workspace.outline["1"]["stale_reason"] is None
+
+
+def test_rewind_rejects_unknown_stage_unconfirmed_questions_and_missing_outlines():
+    workspace = qa.new_workspace(uuid4())
+    with pytest.raises(qa.QaError) as early:
+        qa.rewind(workspace, "documents")
+    assert early.value.code == "qa_steps_unconfirmed"
+    with pytest.raises(qa.QaError) as bad:
+        qa.rewind(workspace, "ready")
+    assert bad.value.code == "qa_rewind_stage"
+    qa.apply_questions(workspace, [qa.QuestionEdit(text="甲")], confirmed=True)
+    with pytest.raises(qa.QaError) as none:
+        qa.rewind(workspace, "outline")
+    assert none.value.code == "qa_outline_missing"
+
+
+def test_recording_evidence_unconfirms_an_existing_outline_as_stale():
+    workspace, docs = _ready_workspace()
+    qa.apply_evidence(workspace, 1, [_item("加成", "加成")], docs)
+    assert workspace.outline["1"]["confirmed"] is False and workspace.outline["1"]["stale_reason"] == "evidence"
+    assert workspace.outline["2"]["confirmed"] is True
+    qa.apply_outline(workspace, 1, qa.OutlineInput(short=["x"]), check_numbers=True)  # a new proposal clears it
+    assert workspace.outline["1"]["stale_reason"] is None
+
+
+def test_generation_lock_blocks_every_mutation_and_rewind():
+    workspace, docs = _ready_workspace()
+    workspace.generation = {"job_id": str(uuid4())}
+    calls = [
+        lambda: qa.apply_questions(workspace, [qa.QuestionEdit(text="甲")], confirmed=True),
+        lambda: qa.confirm_documents(workspace, docs, [docs[0].id]),
+        lambda: qa.apply_evidence(workspace, 1, [_item("加成", "加成")], docs),
+        lambda: qa.apply_outline(workspace, 1, qa.OutlineInput(short=["x"])),
+        lambda: qa.confirm_outline(workspace, 1),
+        lambda: qa.confirm_all_outlines(workspace),
+        lambda: qa.rewind(workspace, "outline"),
+    ]
+    for call in calls:
+        with pytest.raises(qa.QaError) as locked:
+            call()
+        assert locked.value.code == "qa_generation_running"
+    assert sorted(workspace.outline) == ["1", "2"] and workspace.outline["1"]["confirmed"] is True
+
+
+def test_render_context_shows_reselecting_documents_and_stale_outlines():
+    workspace, docs = _ready_workspace()
+    qa.rewind(workspace, "evidence", [1], docs)
+    assert "（大綱待重新確認：整理已更新）" in qa.render_context(workspace)
+    qa.rewind(workspace, "documents", None, docs)
+    text = qa.render_context(workspace)
+    assert "尚未確認，使用者正在重新選擇" in text and "【文件甲】" in text
+
+
+def test_add_used_document_only_after_confirmation_and_without_duplicates():
+    workspace, docs = _ready_workspace()
+    late = _attachment("新上傳", source="upload")
+    assert qa.add_used_document(workspace, late) is True and qa.add_used_document(workspace, late) is False
+    assert [item["name"] for item in workspace.documents["used"]] == ["文件甲", "新上傳"]
+    failed = _attachment("壞", status=ChatAttachmentStatus.FAILED.value)
+    assert qa.add_used_document(workspace, failed) is False
+    fresh = qa.new_workspace(uuid4())
+    assert qa.add_used_document(fresh, late) is False
+
+
+@pytest.mark.asyncio
+async def test_rewind_stage_tool_emits_cards_and_tells_the_model_what_to_do():
+    doc = _attachment("文件甲")
+    harness = Harness(attachments=[doc])
+    await _confirmed(harness)
+    workspace = await harness.workspace()
+    qa.apply_outline(workspace, 1, qa.OutlineInput(short=["x"]), confirmed=True)
+    await harness.repository.save_qa_workspace(workspace)
+    harness.cards.clear()
+
+    result = await harness.call("rewind_stage", {"stage": "outline", "question_nos": [1]})
+    assert "第 1 題" in result and [kind for kind, _ in harness.cards] == ["outline"]
+    assert (await harness.workspace()).outline["1"]["confirmed"] is False
+
+    result = await harness.call("rewind_stage", {"stage": "documents"})
+    assert harness.cards[-1][0] == "documents" and "重新勾選" in result
+    saved = await harness.workspace()
+    assert saved.stage == "documents" and saved.documents["used"]
+
+    saved.generation = {"job_id": str(uuid4())}
+    await harness.repository.save_qa_workspace(saved)
+    assert "正在撰寫" in await harness.call("rewind_stage", {"stage": "questions"})
+    assert "正在撰寫" in await harness.call("set_questions", QUESTIONS)
+
+
+@pytest.mark.asyncio
+async def test_suggested_candidates_are_stored_for_the_documents_card():
+    hit = {"document_id": uuid4(), "name": "文件甲", "snippet": "內容", "score": 1.0}
+    harness = Harness(hits=[hit])
+    await _confirmed(harness, docs=False)
+    await harness.call("suggest_documents", {"question_nos": [1]})
+    await harness.call("describe_documents", {"items": [{"ref": "D1", "reason": "很有用"}]})
+    candidates = (await harness.workspace()).documents["candidates"]
+    assert candidates[0]["candidates"][0]["reason"] == "很有用"
+
+
+def test_a_question_reworded_by_the_model_reopens_documents_before_the_user_confirms():
+    workspace = qa.new_workspace(uuid4())
+    qa.apply_questions(workspace, [qa.QuestionEdit(text="113年點值")], confirmed=True)
+    workspace.documents = {"confirmed": True, "used": [{"id": "d1", "name": "a.pdf", "source": "upload"}]}
+    qa.apply_questions(workspace, [qa.QuestionEdit(text="113年點值與112年比較")], confirmed=False)
+    assert workspace.documents["confirmed"] is False and len(workspace.documents["used"]) == 1
+    qa.apply_questions(workspace, [qa.QuestionEdit(text="113年點值與112年比較")], confirmed=True)
+    assert qa.recompute_stage(workspace) == "documents"

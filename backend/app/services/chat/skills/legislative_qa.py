@@ -63,6 +63,7 @@ TOOL_DESCRIBE_DOCUMENTS = "describe_documents"
 TOOL_RECORD_EVIDENCE = "record_evidence"
 TOOL_PROPOSE_OUTLINE = "propose_outline"
 TOOL_REVISE_DOCUMENT = "revise_document"
+TOOL_REWIND_STAGE = "rewind_stage"
 SKILL_TOOL_LABELS = {
     TOOL_SET_QUESTIONS: "整理題目清單",
     TOOL_SUGGEST_DOCUMENTS: "尋找可能有用的資料",
@@ -70,7 +71,11 @@ SKILL_TOOL_LABELS = {
     TOOL_RECORD_EVIDENCE: "記錄整理結果",
     TOOL_PROPOSE_OUTLINE: "擬定答題大綱",
     TOOL_REVISE_DOCUMENT: "修改文件的一段",
+    TOOL_REWIND_STAGE: "回到前面的階段",
 }
+REWIND_STAGES = ("questions", "documents", "evidence", "outline")
+REWIND_LABELS = {"questions": "題目", "documents": "資料", "evidence": "整理", "outline": "架構"}
+STALE_LABELS = {"documents": "資料已變更", "evidence": "整理已更新", "questions": "題目已修改"}
 SKILL_TOOL_NAMES = tuple(SKILL_TOOL_LABELS)
 
 
@@ -215,6 +220,19 @@ def _question(workspace: ChatQaWorkspace, no: int) -> dict[str, Any]:
     raise QaError("qa_question_not_found", f"沒有第 {no} 題。")
 
 
+def _ensure_idle(workspace: ChatQaWorkspace) -> None:
+    if (workspace.generation or {}).get("job_id"):
+        raise QaError("qa_generation_running", "AI 正在撰寫 Word 文件，完成後才能修改。")
+
+
+def _mark_stale(workspace: ChatQaWorkspace, keys: Sequence[str], reason: str) -> None:
+    for key in keys:
+        entry = workspace.outline.get(str(key))
+        if entry is not None:
+            entry["confirmed"] = False
+            entry["stale_reason"] = reason
+
+
 def recompute_stage(workspace: ChatQaWorkspace) -> str:
     nos = [str(item["no"]) for item in workspace.questions]
     if (workspace.generation or {}).get("job_id"):
@@ -236,6 +254,7 @@ def recompute_stage(workspace: ChatQaWorkspace) -> str:
 def apply_questions(
     workspace: ChatQaWorkspace, edits: Sequence[QuestionEdit], *, confirmed: bool
 ) -> ChatQaWorkspace:
+    _ensure_idle(workspace)
     if not edits:
         raise QaError("qa_questions_empty", "題目清單不可為空。")
     if len(edits) > MAX_QUESTIONS:
@@ -265,6 +284,10 @@ def apply_questions(
                 del bucket[key]
     workspace.questions = items
     workspace.questions_confirmed = confirmed
+    if any(old_text.get(no) != text for no, text in new_text.items()):
+        # A new or reworded question may need more material: reopen 資料 (the selection is kept).
+        # Checked on every change, not only on confirm: the model usually rewords first, the user confirms later.
+        workspace.documents = {**(workspace.documents or {}), "confirmed": False}
     return workspace
 
 
@@ -279,20 +302,54 @@ def usable_attachments(attachments: Sequence[ChatAttachmentView]) -> list[ChatAt
 def confirm_documents(
     workspace: ChatQaWorkspace, attachments: Sequence[ChatAttachmentView], ids: Sequence[UUID]
 ) -> ChatQaWorkspace:
+    _ensure_idle(workspace)
     by_id = {item.id: item for item in usable_attachments(attachments)}
     if not ids:
         raise QaError("qa_documents_empty", "請至少選一份資料。")
     unknown = [item for item in ids if item not in by_id]
     if unknown:
         raise QaError("qa_document_not_attached", "所選資料不在這個對話中，或尚無法使用。")
-    workspace.documents = {
-        "confirmed": True,
-        "used": [
-            {"id": str(by_id[item].id), "name": by_id[item].display_name, "source": by_id[item].source}
-            for item in dict.fromkeys(ids)
-        ],
-    }
+    old = workspace.documents or {}
+    used = [
+        {"id": str(by_id[item].id), "name": by_id[item].display_name, "source": by_id[item].source}
+        for item in dict.fromkeys(ids)
+    ]
+    removed = {item["id"] for item in old.get("used", [])} - {item["id"] for item in used}
+    workspace.documents = {"confirmed": True, "used": used}
+    if old.get("candidates"):
+        workspace.documents["candidates"] = old["candidates"]
+    _mark_stale(workspace, _drop_removed_evidence(workspace, removed), "documents")
     return workspace
+
+
+def _drop_removed_evidence(workspace: ChatQaWorkspace, removed: set[str]) -> list[str]:
+    """Delete evidence citing a removed document; returns the question keys that lost something."""
+
+    hit: list[str] = []
+    for key, entry in list(workspace.evidence.items()):
+        kept = {f: [i for i in entry.get(f, []) if i["source"]["id"] not in removed] for f in EVIDENCE_FIELDS}
+        if all(len(kept[f]) == len(entry.get(f, [])) for f in EVIDENCE_FIELDS):
+            continue
+        hit.append(key)
+        if any(kept.values()):
+            workspace.evidence[key] = kept
+        else:
+            del workspace.evidence[key]
+    return hit
+
+
+def add_used_document(workspace: ChatQaWorkspace, attachment: ChatAttachmentView) -> bool:
+    """Bug 1: a document added after 資料 was confirmed is usable at once; True when it was added."""
+
+    docs = workspace.documents or {}
+    if not docs.get("confirmed") or attachment not in usable_attachments([attachment]):
+        return False
+    used = list(docs.get("used", []))
+    if any(item["id"] == str(attachment.id) for item in used):
+        return False
+    used.append({"id": str(attachment.id), "name": attachment.display_name, "source": attachment.source})
+    workspace.documents = {**docs, "used": used}
+    return True
 
 
 def allowed_sources(
@@ -334,6 +391,7 @@ def apply_evidence(
     items: Sequence[EvidenceItemInput],
     attachments: Sequence[ChatAttachmentView],
 ) -> ChatQaWorkspace:
+    _ensure_idle(workspace)
     _question(workspace, question_no)
     if not items:
         raise QaError("qa_evidence_empty", "沒有可記錄的內容。")
@@ -370,6 +428,7 @@ def apply_evidence(
     entry.update(workspace.evidence.get(str(question_no), {}))
     entry.update(grouped)  # fields present in this call are replaced, the rest are kept
     workspace.evidence[str(question_no)] = entry
+    _mark_stale(workspace, [str(question_no)], "evidence")  # an outline built on older evidence needs re-proposing
     return workspace
 
 
@@ -394,6 +453,7 @@ def _clean_outline(workspace: ChatQaWorkspace, outline: OutlineInput) -> dict[st
         "dispute_requested": outline.dispute_requested,
         "notes": notes,
         "confirmed": False,
+        "stale_reason": None,
     }
 
 
@@ -403,6 +463,7 @@ def apply_outline(
 ) -> ChatQaWorkspace:
     """``check_numbers`` is for the model's proposals only; a person editing the outline is not second-guessed."""
 
+    _ensure_idle(workspace)
     _question(workspace, question_no)
     entry = _clean_outline(workspace, outline)
     bare: list[str] = []
@@ -424,15 +485,18 @@ def apply_outline(
 
 
 def confirm_outline(workspace: ChatQaWorkspace, question_no: int) -> ChatQaWorkspace:
+    _ensure_idle(workspace)
     _question(workspace, question_no)
     entry = workspace.outline.get(str(question_no))
     if entry is None:
         raise QaError("qa_outline_missing", f"第 {question_no} 題還沒有大綱。")
     entry["confirmed"] = True
+    entry["stale_reason"] = None
     return workspace
 
 
 def confirm_all_outlines(workspace: ChatQaWorkspace) -> ChatQaWorkspace:
+    _ensure_idle(workspace)
     if not workspace.questions_confirmed or not (workspace.documents or {}).get("confirmed"):
         raise QaError("qa_steps_unconfirmed", "請先確認題目與資料。")
     missing = [item["no"] for item in workspace.questions if str(item["no"]) not in workspace.outline]
@@ -440,10 +504,110 @@ def confirm_all_outlines(workspace: ChatQaWorkspace) -> ChatQaWorkspace:
         raise QaError("qa_outline_missing", "第 " + "、".join(map(str, missing)) + " 題還沒有大綱。")
     for entry in workspace.outline.values():
         entry["confirmed"] = True
+        entry["stale_reason"] = None
     return workspace
 
 
+# ── Going back to an earlier stage ──────────────────────────────────────────
+
+
+@dataclass
+class RewindOutcome:
+    stage: str
+    nos: list[int]  # the questions the rewind is about
+    cards: list[dict[str, Any]]
+
+    @property
+    def label(self) -> str:
+        return REWIND_LABELS[self.stage]
+
+
+def _rewind_targets(workspace: ChatQaWorkspace, question_nos: Sequence[int] | None) -> list[int]:
+    nos = list(dict.fromkeys(question_nos)) if question_nos else [item["no"] for item in workspace.questions]
+    for no in nos:
+        _question(workspace, no)
+    return nos
+
+
+def rewind(
+    workspace: ChatQaWorkspace, stage: str, question_nos: Sequence[int] | None = None,
+    attachments: Sequence[ChatAttachmentView] = (),
+) -> RewindOutcome:
+    """Reopen ``stage`` without deleting anything: later stages are un-confirmed and marked stale."""
+
+    _ensure_idle(workspace)
+    if stage not in REWIND_STAGES:
+        raise QaError("qa_rewind_stage", "只能回到題目、資料、整理或架構。")
+    if not workspace.questions_confirmed:
+        raise QaError("qa_steps_unconfirmed", "題目還沒有確認，不需要回到前面的階段。")
+    nos = _rewind_targets(workspace, question_nos)
+    if stage == "questions":
+        workspace.questions_confirmed = False
+    elif stage == "documents":
+        workspace.documents = {**(workspace.documents or {}), "confirmed": False}
+    elif stage == "evidence":
+        _mark_stale(workspace, [str(no) for no in nos], "evidence")
+    else:
+        nos = [no for no in nos if str(no) in workspace.outline]
+        if not nos:
+            raise QaError("qa_outline_missing", "還沒有大綱可以重新確認。")
+        for no in nos:
+            workspace.outline[str(no)]["confirmed"] = False
+    return RewindOutcome(stage, nos, _rewind_cards(workspace, stage, nos, attachments))
+
+
+def _rewind_cards(
+    workspace: ChatQaWorkspace, stage: str, nos: Sequence[int], attachments: Sequence[ChatAttachmentView]
+) -> list[dict[str, Any]]:
+    if stage == "questions":
+        return [questions_card(workspace)]
+    if stage == "documents":
+        return [documents_card(workspace, attachments)]
+    return [outline_card(workspace, no) for no in nos if str(no) in workspace.outline]
+
+
+def documents_card(workspace: ChatQaWorkspace, attachments: Sequence[ChatAttachmentView]) -> dict[str, Any]:
+    """The 資料 card rebuilt from the last suggestions, else from what is attached."""
+
+    docs = workspace.documents or {}
+    usable = usable_attachments(attachments)
+    attached = {str(item.id) for item in usable}
+    items = copy.deepcopy(docs.get("candidates") or [])
+    for item in items:
+        for candidate in item["candidates"]:
+            candidate["attached"] = candidate["id"] in attached
+    if not items:
+        files = [{"id": str(a.id), "name": a.display_name, "snippet": "", "attached": True} for a in usable]
+        items = [
+            {"question_no": q["no"], "question_text": q["text"], "candidates": copy.deepcopy(files)}
+            for q in workspace.questions
+        ]
+    return {
+        "kind": "documents",
+        "data": {"items": items, "confirmed": False, "used": [item["id"] for item in docs.get("used", [])]},
+    }
+
+
+def rewind_guidance(outcome: RewindOutcome) -> str:
+    nos = "、".join(map(str, outcome.nos))
+    head = f"已回到「{outcome.label}」，後面階段的內容保留但需要重新確認。"
+    if outcome.stage == "questions":
+        return head + "題目清單卡片已重新開放修改，請使用者修改並確認；不要自己確認。"
+    if outcome.stage == "documents":
+        return head + "資料挑選卡片已重新顯示，請使用者重新勾選、上傳並確認；確認前不要整理資料。"
+    if outcome.stage == "evidence":
+        return head + f"請重新讀取資料並整理第 {nos} 題（record_evidence），然後用 propose_outline 重新提出大綱。"
+    return head + f"第 {nos} 題的大綱已改為待確認並顯示卡片；請依使用者的意見用 propose_outline 調整，或請使用者在卡片上確認。"
+
+
 # ── Read model and cards ────────────────────────────────────────────────────
+
+
+def _documents_read(docs: dict[str, Any]) -> dict[str, Any]:
+    read = {"confirmed": bool(docs.get("confirmed")), "used": copy.deepcopy(docs.get("used", []))}
+    if docs.get("candidates"):
+        read["candidates"] = copy.deepcopy(docs["candidates"])
+    return read
 
 
 def to_read(workspace: ChatQaWorkspace) -> dict[str, Any]:
@@ -451,9 +615,9 @@ def to_read(workspace: ChatQaWorkspace) -> dict[str, Any]:
     return {
         "stage": workspace.stage,
         "questions": {"items": copy.deepcopy(workspace.questions), "confirmed": workspace.questions_confirmed},
-        "documents": {"confirmed": bool(docs.get("confirmed")), "used": copy.deepcopy(docs.get("used", []))},
+        "documents": _documents_read(docs),
         "evidence": copy.deepcopy(workspace.evidence),
-        "outline": copy.deepcopy(workspace.outline),
+        "outline": {k: {"stale_reason": None, **copy.deepcopy(v)} for k, v in workspace.outline.items()},
         "versions": copy.deepcopy(workspace.versions),
         "generation": copy.deepcopy(workspace.generation or {}),
         "base_version_id": workspace.base_version_id,
@@ -482,13 +646,11 @@ def evidence_card(workspace: ChatQaWorkspace, question_no: int) -> dict[str, Any
 
 def outline_card(workspace: ChatQaWorkspace, question_no: int) -> dict[str, Any]:
     question = _question(workspace, question_no)
+    outline = copy.deepcopy(workspace.outline[str(question_no)])
+    outline.setdefault("stale_reason", None)
     return {
         "kind": "outline",
-        "data": {
-            "question_no": question_no,
-            "question_text": question["text"],
-            "outline": copy.deepcopy(workspace.outline[str(question_no)]),
-        },
+        "data": {"question_no": question_no, "question_text": question["text"], "outline": outline},
     }
 
 
@@ -514,8 +676,11 @@ def render_context(workspace: ChatQaWorkspace | None) -> str:
             note = f"（備註：{item['note']}）" if item.get("note") else ""
             lines.append(f"{item['no']}. {item['text']}{note}")
     docs = workspace.documents or {}
+    names = "、".join(f"【{item['name']}】" for item in docs.get("used", []))
     if docs.get("confirmed"):
-        lines.append("資料：已確認使用 " + "、".join(f"【{item['name']}】" for item in docs.get("used", [])))
+        lines.append("資料：已確認使用 " + names)
+    elif docs.get("used"):
+        lines.append(f"資料（尚未確認，使用者正在重新選擇）：原本選用 {names}；等使用者在卡片上確認。")
     else:
         lines.append("資料：使用者尚未確認要用哪些資料。")
     ai_versions = [item for item in workspace.versions if item.get("kind") == "ai"]
@@ -532,7 +697,9 @@ def render_context(workspace: ChatQaWorkspace | None) -> str:
                     lines.append(f"- {EVIDENCE_LABELS[field]}：{evidence['text']}（【{evidence['source']['name']}】）")
         outline = workspace.outline.get(str(item["no"]))
         if outline:
-            lines.append(f"第 {item['no']} 題大綱（{'已確認' if outline['confirmed'] else '待確認'}）：")
+            stale = STALE_LABELS.get(outline.get("stale_reason") or "")
+            note = f"（大綱待重新確認：{stale}）" if stale else ""
+            lines.append(f"第 {item['no']} 題大綱（{'已確認' if outline['confirmed'] else '待確認'}）{note}：")
             lines.append("簡答：" + "；".join(outline["short"]))
             for section in outline["detail"]:
                 lines.append(f"詳答／{section['title']}：" + "；".join(section["points"]))
@@ -645,6 +812,8 @@ def build_tools(
                 entries.append(f"  {ref}【{candidate['name']}】{candidate['snippet']}")
             lines.append(f"第 {question['no']} 題：" + ("\n" + "\n".join(entries) if entries else "（沒有找到相關資料）"))
         pending["card"] = {"items": card_items, "confirmed": bool((workspace.documents or {}).get("confirmed"))}
+        workspace.documents = {**(workspace.documents or {}), "candidates": copy.deepcopy(card_items)}
+        await save(workspace)
         pending["by_ref"] = by_ref
         tool_labels[ctx.tool_call_id] = f"為 {len(wanted)} 題找資料"
         return "\n".join(lines) + "\n資料挑選卡片尚未顯示；請接著呼叫 describe_documents，用編號（如 D1）為每份資料寫一句說明。"
@@ -671,8 +840,12 @@ def build_tools(
         if "card" not in pending:
             tool_labels[ctx.tool_call_id] = "沒有待說明的資料"
             return "目前沒有待說明的資料，請先呼叫 suggest_documents。"
+        card_items = copy.deepcopy(pending["card"]["items"])
         flush_documents()
         pending.pop("by_ref", None)
+        workspace = await load()
+        workspace.documents = {**(workspace.documents or {}), "candidates": card_items}
+        await save(workspace)
         tool_labels[ctx.tool_call_id] = f"說明 {described} 份資料"
         return "資料挑選卡片已顯示；請使用者勾選、上傳並確認。"
 
@@ -775,6 +948,30 @@ def build_tools(
         tool_labels[ctx.tool_call_id] = f"修改第 {question_no} 題"
         return "已開始修改，完成後會成為 Word 文件卡片中的新版本；請告訴使用者稍候，不要重複啟動，也不要自己撰寫答案。"
 
+    async def rewind_stage(
+        ctx: ToolContext, stage: Literal["questions", "documents", "evidence", "outline"],
+        question_nos: list[int] | None = None,
+    ) -> str:
+        """Go back to an earlier stage when the user wants to redo it. Nothing is deleted.
+
+        Args:
+            stage: questions (題目), documents (資料), evidence (整理) or outline (架構).
+            question_nos: For evidence or outline, only these questions; omit for every question.
+        """
+
+        workspace = await load()
+        try:
+            outcome = rewind(workspace, stage, question_nos, attachments)
+        except QaError as error:
+            tool_labels[ctx.tool_call_id] = "未回到前一階段：" + error.message[:40]
+            return error.message
+        await save(workspace)
+        flush_documents()
+        for card in outcome.cards:
+            emit(card["kind"], card["data"])
+        tool_labels[ctx.tool_call_id] = f"回到「{outcome.label}」"
+        return rewind_guidance(outcome)
+
     descriptions = {
         TOOL_SET_QUESTIONS: ("set_questions", set_questions, "把使用者要準備的題目整理成清單（會取代舊清單），並顯示題目清單卡片。"),
         TOOL_SUGGEST_DOCUMENTS: ("suggest_documents", suggest_documents, "針對每一題搜尋知識庫，列出可能有用的資料供使用者勾選；不會自動附加。"),
@@ -788,6 +985,10 @@ def build_tools(
             "revise_document", revise_document,
             "文件已有 AI 版本後，依使用者的意見只修改某一題的簡答或詳答（可指定段落）；會產生新版本，不會改動其他部分。",
         ),
+        TOOL_REWIND_STAGE: (
+            "rewind_stage", rewind_stage,
+            "使用者想重做前面的階段（改題目、換資料、重新整理、調整大綱）時使用；內容保留，後面的階段改為待確認，並顯示新的卡片。",
+        ),
     }
     return [
         function_tool(fn, name_override=name, description_override=description, strict_mode=False)
@@ -799,7 +1000,8 @@ def build_tools(
 
 __all__ = [name for name in dir() if not name.startswith("_") and name.isupper()] + [
     "QaError", "SkillRuntime", "QuestionEdit", "EvidenceItemInput", "DetailSection", "OutlineInput",
-    "apply_questions", "confirm_documents", "apply_evidence", "apply_outline", "confirm_outline",
+    "apply_questions", "confirm_documents", "rewind", "rewind_guidance", "documents_card", "add_used_document", "RewindOutcome",
+    "REWIND_STAGES", "apply_evidence", "apply_outline", "confirm_outline",
     "confirm_all_outlines", "recompute_stage", "to_read", "render_context", "build_tools",
     "new_workspace", "clone", "clean_snippet", "merge_hits", "QuestionQueries", "DocumentReason", "load_instructions", "usable_attachments",
 ]
