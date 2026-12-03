@@ -1,12 +1,25 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { FileText, Pill, Sparkles } from "lucide-react";
+import { Bot, ChartColumn, MapPin } from "lucide-react";
 
+// Questions the knowledge base can answer with sources (點值結算說明表, AI 智慧健保 談參, 偏鄉方案備參).
 const SUGGESTIONS = [
-    { label: "最新健保給付政策重點", prompt: "幫我彙整最新健保給付政策的重點", icon: Sparkles },
-    { label: "說明上傳文件的關鍵條款", prompt: "說明我上傳文件中的關鍵條款", icon: FileText },
-    { label: "藥價調整相關討論", prompt: "搜尋知識庫中關於藥價調整的討論", icon: Pill },
+    {
+        label: "113年各部門總額點值結算結果",
+        prompt: "請整理113年各部門總額（牙醫、中醫、西醫基層、醫院、門診透析）的點值結算結果，並附上來源。",
+        icon: ChartColumn,
+    },
+    {
+        label: "健保署推動 AI 智慧審查的進展",
+        prompt: "健保署目前推動 AI 智慧審查與事前審查的進展為何？請列出參與家數、適用範圍與後續規劃。",
+        icon: Bot,
+    },
+    {
+        label: "偏鄉醫療的保障措施",
+        prompt: "健保對偏鄉地區的醫療保障有哪些方案與措施？請分項說明。",
+        icon: MapPin,
+    },
 ] as const;
 
 /**

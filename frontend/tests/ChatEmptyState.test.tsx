@@ -21,11 +21,11 @@ describe("ChatEmptyState", () => {
         const onPick = vi.fn();
         render(<ChatEmptyState onPick={onPick}>{null}</ChatEmptyState>);
 
-        const pill = screen.getByRole("button", { name: "最新健保給付政策重點" });
+        const pill = screen.getByRole("button", { name: "113年各部門總額點值結算結果" });
         await userEvent.click(pill);
-        expect(onPick).toHaveBeenCalledWith("幫我彙整最新健保給付政策的重點");
+        expect(onPick).toHaveBeenCalledWith("請整理113年各部門總額（牙醫、中醫、西醫基層、醫院、門診透析）的點值結算結果，並附上來源。");
 
-        expect(screen.getByRole("button", { name: "說明上傳文件的關鍵條款" })).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "藥價調整相關討論" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "健保署推動 AI 智慧審查的進展" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "偏鄉醫療的保障措施" })).toBeInTheDocument();
     });
 });
