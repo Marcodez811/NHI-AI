@@ -155,6 +155,9 @@ class CardEngine:
     async def summarize(self, **kwargs):
         raise AssertionError
 
+    async def generate_title(self, **kwargs):
+        raise RuntimeError("no title")
+
     async def run_turn(self, *, history, user_message, attachments, model, summary=None, skill=None):
         self.calls.append({"skill": skill})
         yield ChatEvent("text_delta", {"text": "已整理"})

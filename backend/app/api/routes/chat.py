@@ -118,6 +118,31 @@ def get_chat_engine(
     )
 
 
+_TITLE_TIMEOUT_SECONDS = 10.0
+
+
+async def _generate_session_title(
+    repository: ChatRepository,
+    engine: ChatEngine,
+    session: ChatSession,
+    user_text: str,
+    reply_text: str,
+) -> None:
+    """Replace the prefix title with an AI one; failure or timeout keeps the prefix."""
+    expected, model = session.title, session.model
+    try:
+        title = await asyncio.wait_for(
+            engine.generate_title(user_text=user_text, reply_text=reply_text, model=model),
+            timeout=_TITLE_TIMEOUT_SECONDS,
+        )
+        current = await repository.get_session(session.id)
+        if title and current is not None and current.title == expected:
+            current.title = title
+            await repository.update_session(current)
+    except Exception:
+        logger.warning("Chat title generation failed", exc_info=True)
+
+
 def _sse(event_type: str, payload: dict[str, Any]) -> str:
     return f"data: {json.dumps({'type': event_type, **payload}, ensure_ascii=False)}\n\n"
 
@@ -253,6 +278,25 @@ async def get_chat_session(
         messages=[as_chat_message_read(message) for message in messages],
         attachments=[as_chat_attachment_read(attachment) for attachment in attachments],
     )
+
+
+@router.post("/chat/sessions/{session_id}/title", response_model=ChatSessionSummary)
+async def generate_chat_session_title(
+    session_id: UUID,
+    repository: Annotated[ChatRepository, Depends(get_chat_repository)],
+    engine: Annotated[ChatEngine, Depends(get_chat_engine)],
+) -> ChatSessionSummary:
+    """AI-name a session still carrying its first-message prefix title."""
+    session = await repository.get_session(session_id)
+    if session is None:
+        raise _session_not_found_error()
+    messages = await repository.list_messages(session_id)
+    first_user = next((m for m in messages if m.role == ChatMessageRole.USER.value), None)
+    reply = next((m for m in messages if m.role == ChatMessageRole.ASSISTANT.value), None)
+    if first_user and reply and session.title == session_title_from_message(first_user.content):
+        await _generate_session_title(repository, engine, session, first_user.content, reply.content)
+        session = await repository.get_session(session_id) or session
+    return ChatSessionSummary.model_validate(session)
 
 
 @router.patch("/chat/sessions/{session_id}", response_model=ChatSessionSummary)
@@ -869,7 +913,10 @@ async def send_chat_message(
             await repository.update_session(session)
 
         if not had_error:
-            yield _sse("done", {"message_id": str(message_id), "title": session.title})
+            yield _sse(
+                "done",
+                {"message_id": str(message_id), "title": session.title, "title_pending": is_first_message},
+            )
 
     # Passed directly (not wrapped in another generator): a client disconnect
     # closes exactly this object, so ``_stream_with_heartbeat``'s own

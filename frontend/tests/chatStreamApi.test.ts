@@ -50,7 +50,10 @@ describe("chat v2 SSE event parser", () => {
     it("parses done", () => {
         expect(
             parseChatEventBlock('data: {"type":"done","message_id":"m1","title":"健保政策問答"}'),
-        ).toEqual({ type: "done", message_id: "m1", title: "健保政策問答" });
+        ).toEqual({ type: "done", message_id: "m1", title: "健保政策問答", title_pending: false });
+        expect(
+            parseChatEventBlock('data: {"type":"done","message_id":"m1","title":"t","title_pending":true}'),
+        ).toMatchObject({ title_pending: true });
     });
 
     it("parses error", () => {
@@ -100,7 +103,7 @@ describe("sendChatMessage", () => {
             { type: "text_delta", text: "藥費" },
             { type: "tool_finished", tool: "search_knowledge_base", label: "找到 6 筆資料" },
             { type: "sources", sources: [{ name: "政策.pdf", snippet: "摘要" }] },
-            { type: "done", message_id: "m1", title: "健保藥費問答" },
+            { type: "done", message_id: "m1", title: "健保藥費問答", title_pending: false },
         ];
         const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
         const fetchMock = vi.fn(async () => sseResponse([body]));
@@ -116,7 +119,7 @@ describe("sendChatMessage", () => {
             onToolStarted: vi.fn((tool: string) => calls.push(`tool_started:${tool}`)),
             onToolFinished: vi.fn((tool: string) => calls.push(`tool_finished:${tool}`)),
             onSources: vi.fn((sources: { name: string }[]) => calls.push(`sources:${sources.length}`)),
-            onDone: vi.fn((id: string, title: string) => calls.push(`done:${id}:${title}`)),
+            onDone: vi.fn((id: string, title: string, _pending: boolean) => calls.push(`done:${id}:${title}`)),
         };
 
         await sendChatMessage(

@@ -24,12 +24,14 @@ const api = vi.hoisted(() => ({
     createChatSession: vi.fn(),
     fetchChatSession: vi.fn(),
     sendChatMessage: vi.fn(),
+    generateChatTitle: vi.fn(),
 }));
 vi.mock("../lib/api/chat", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../lib/api/chat")>()),
     createChatSession: api.createChatSession,
     fetchChatSession: api.fetchChatSession,
     sendChatMessage: api.sendChatMessage,
+    generateChatTitle: api.generateChatTitle,
 }));
 
 describe("useChatSession", () => {
@@ -48,10 +50,11 @@ describe("useChatSession", () => {
             messages: [],
             attachments: [],
         });
+        api.generateChatTitle.mockResolvedValue({ id: "new-session", title: "AI標題" });
         api.sendChatMessage.mockImplementation(async (_id, _payload, handlers) => {
             handlers.onMessageStart?.("m1");
             handlers.onDelta("你好");
-            handlers.onDone?.("m1", "健保問答");
+            handlers.onDone?.("m1", "健保問答", true);
         });
 
         const { result } = renderHook(() => useChatSession(null, "gpt-6-astra"));
@@ -67,6 +70,7 @@ describe("useChatSession", () => {
         expect(api.createChatSession).toHaveBeenCalledWith("gpt-6-astra");
         expect(router.replace).toHaveBeenCalledWith("/chat/new-session");
         expect(sessionsRefresh).toHaveBeenCalled();
+        expect(api.generateChatTitle).toHaveBeenCalledWith("new-session");
         expect(result.current.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
         expect(result.current.messages[0].content).toBe("健保給付範圍是什麼？");
         expect(result.current.messages[1].content).toBe("你好");
@@ -136,7 +140,7 @@ describe("useChatSession", () => {
             reasoningStreaming: false, reasoningDurationSeconds: 3, answerStarted: true, content: "答覆",
         });
         now.mockReturnValue(9000);
-        act(() => handlers.onDone?.("m1", "給付規定"));
+        act(() => handlers.onDone?.("m1", "給付規定", false));
         await act(async () => { resolveStream(); await sending; });
         expect(result.current.messages[1]).toMatchObject({
             pending: false, reasoningDurationSeconds: 3, status: "complete",

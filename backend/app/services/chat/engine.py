@@ -37,6 +37,7 @@ from openai import AsyncOpenAI
 from pydantic import SecretStr
 
 from app.models.chat import (
+    SESSION_TITLE_MAX_CHARS,
     ChatAttachmentKind,
     ChatAttachmentSource,
     ChatAttachmentStatus,
@@ -117,6 +118,8 @@ class ChatEngine(Protocol):
         attachments: Sequence[ChatAttachmentView],
         model: str,
     ) -> str: ...
+
+    async def generate_title(self, *, user_text: str, reply_text: str, model: str) -> str: ...
 
 
 def _search_filters(category: str | None) -> dict[str, Any]:
@@ -916,6 +919,35 @@ class AgentsSdkChatEngine:
         if not summary:
             raise ValueError("摘要服務未產生內容")
         return summary
+
+    async def generate_title(self, *, user_text: str, reply_text: str, model: str) -> str:
+        """Name a new chat in a few characters; an empty result raises."""
+        prompt = (
+            "請用繁體中文為以下對話取一個簡短標題，最多 20 個字，點出主題"
+            "（立院QA對話請寫出提問的主題，例如「113年總額點值與AI審查」）。"
+            "只輸出標題本身：不加引號、不加句尾標點、不加「標題：」前綴、不含內部識別碼。\n\n"
+            f"使用者：{user_text[:_TITLE_EXCERPT_CHARS]}\n\n"
+            f"助理：{reply_text[:_TITLE_EXCERPT_CHARS]}"
+        )
+        agent = Agent(name="對話標題", instructions="只輸出一個繁體中文短標題。", model=model, tools=[])
+        run_config = build_litellm_run_config(model, self._litellm_api_keys) or RunConfig()
+        result = await self._runner_factory.run(agent, prompt, run_config=run_config)
+        title = _clean_generated_title(str(result.final_output or ""))
+        if not title:
+            raise ValueError("標題服務未產生內容")
+        return title
+
+
+_TITLE_EXCERPT_CHARS = 1_500
+_TITLE_PREFIX = re.compile(r"^\s*(?:對話)?標題\s*[:：]\s*")
+_TITLE_STRIP = " \t\r\n\"'“”‘’「」『』《》()（）[]【】。.,，、!！?？;；:："
+
+
+def _clean_generated_title(raw: str) -> str:
+    """Strip prefix, quotes, brackets, whitespace and trailing punctuation; cap the length."""
+    lines = raw.strip().splitlines()
+    text = _TITLE_PREFIX.sub("", (lines[0] if lines else "").strip(_TITLE_STRIP))
+    return text.strip(_TITLE_STRIP)[:SESSION_TITLE_MAX_CHARS].strip(_TITLE_STRIP)
 
 
 def _translate_stream_event(

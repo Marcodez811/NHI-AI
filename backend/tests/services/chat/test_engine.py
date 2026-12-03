@@ -850,3 +850,29 @@ def test_find_passages_inside_a_table_carries_page_and_header_row() -> None:
     assert lines[1] == "| 年季 | 牙醫 浮動點值 | 中醫 浮動點值 |" and lines[2].startswith("| ---")
     assert any(line.startswith("| 130年 | 0.9030 |") for line in lines)
     assert text[offset] == "|"
+
+
+@pytest.mark.asyncio
+async def test_generate_title_cleans_the_model_output_and_rejects_empty(tmp_path):
+    outputs = iter(["標題：「113年總額點值與AI審查」。\n多餘說明", "  「」 "])
+
+    class TitleRunner:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, agent, input, **kwargs):
+            self.calls.append((agent, input))
+            return SimpleNamespace(final_output=next(outputs))
+
+    runner = TitleRunner()
+    engine = AgentsSdkChatEngine(
+        document_repository=InMemoryDocumentRepository(),
+        vector_store_id_provider=lambda: None, attachment_storage=ChatAttachmentStorage(tmp_path),
+        client=FakeOpenAIClient([]), runner_factory=runner,
+    )
+    title = await engine.generate_title(user_text="問" * 3000, reply_text="答", model="gpt-6-luna")
+    assert title == "113年總額點值與AI審查"
+    agent, prompt = runner.calls[0]
+    assert agent.tools == [] and len(prompt) < 1800
+    with pytest.raises(ValueError):
+        await engine.generate_title(user_text="問", reply_text="答", model="gpt-6-luna")

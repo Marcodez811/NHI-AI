@@ -11,6 +11,7 @@ import {
     unlinkChatDocument,
     unlinkChatFile,
     fetchChatSession,
+    generateChatTitle,
     sendChatMessage,
     uploadChatAttachment,
 } from "../api/chat";
@@ -494,12 +495,17 @@ export function useChatSession(sessionId: string | null, defaultModel?: string) 
                         void refreshQa();
                     },
                     onSources: (sources: ChatSourceRef[]) => updateAssistant((turn) => ({ ...turn, sources, receivedEvent: true })),
-                    onDone: (messageId, title) => {
+                    onDone: (messageId, title, titlePending) => {
                         updateAssistant((turn) => ({
                             ...finishReasoning(turn), id: messageId, pending: false,
                             compacting: false, receivedEvent: true, status: "complete",
                         }));
                         if (title) void sessionsCtx.refresh();
+                        if (titlePending) {
+                            void generateChatTitle(targetId)
+                                .then(() => sessionsCtx.refresh())
+                                .catch(() => undefined);
+                        }
                     },
                 },
                 { signal: controller.signal },

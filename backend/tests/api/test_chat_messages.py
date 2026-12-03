@@ -7,6 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes.chat import (
+    generate_chat_session_title,
     create_chat_session,
     delete_chat_attachment,
     get_chat_session,
@@ -45,6 +46,8 @@ class FakeChatEngine:
         self.summaries: list[dict] = []
         self.summary_result = "先前討論的健保規定與附件內容。"
         self.summary_error: Exception | None = None
+        self.title_result: str | Exception = RuntimeError("no title")
+        self.title_calls: list[dict] = []
 
     async def summarize(self, *, history, previous_summary, attachments, model):
         self.summaries.append({
@@ -56,6 +59,14 @@ class FakeChatEngine:
         if self.summary_error:
             raise self.summary_error
         return self.summary_result
+
+    async def generate_title(self, *, user_text, reply_text, model):
+        self.title_calls.append({"user_text": user_text, "reply_text": reply_text, "model": model})
+        if isinstance(self.title_result, Exception):
+            raise self.title_result
+        if callable(getattr(self, "title_hook", None)):
+            await self.title_hook()
+        return self.title_result
 
     async def run_turn(self, *, history, user_message, attachments, model, summary=None):
         self.calls.append(
@@ -522,3 +533,95 @@ async def test_reasoning_is_forwarded_and_persisted_with_cap():
     assert [event["type"] for event in events] == ["message_start", "reasoning_delta", "text_delta", "done"]
     detail = await get_chat_session(session.id, repository)
     assert detail.messages[-1].reasoning == ("思考" * 10_000)
+
+
+# ── AI-generated session titles ─────────────────────────────────────────────
+
+
+async def _first_turn(engine, repository, session_id, content="健保給付規定？"):
+    response = await send_chat_message(
+        session_id, ChatMessageCreate(content=content, model="gpt-6.2-astra"), repository, engine
+    )
+    return _events_of(await _collect_sse(response))
+
+
+async def _titled_setup(title_result="健保給付規定"):
+    repository = InMemoryChatRepository()
+    session = await create_chat_session(ChatSessionCreate(), repository)
+    engine = FakeChatEngine([ChatEvent("text_delta", {"text": "答覆"})])
+    engine.title_result = title_result
+    events = await _first_turn(engine, repository, session.id)
+    return repository, engine, session, events
+
+
+@pytest.mark.asyncio
+async def test_done_flags_title_pending_only_on_the_first_message():
+    repository, engine, session, events = await _titled_setup()
+    assert events[-1]["type"] == "done" and events[-1]["title_pending"] is True
+    assert engine.title_calls == []
+
+    later = await _first_turn(engine, repository, session.id, content="再問一次")
+    assert later[-1]["title_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_title_endpoint_generates_and_saves():
+    repository, engine, session, _ = await _titled_setup()
+
+    summary = await generate_chat_session_title(session.id, repository, engine)
+
+    assert summary.title == "健保給付規定"
+    assert (await repository.get_session(session.id)).title == "健保給付規定"
+    assert engine.title_calls == [{"user_text": "健保給付規定？", "reply_text": "答覆", "model": "gpt-6.2-astra"}]
+
+
+@pytest.mark.asyncio
+async def test_title_endpoint_failure_keeps_the_prefix():
+    repository, engine, session, _ = await _titled_setup(RuntimeError("boom"))
+    summary = await generate_chat_session_title(session.id, repository, engine)
+    assert summary.title == "健保給付規定？"
+
+
+@pytest.mark.asyncio
+async def test_title_endpoint_timeout_keeps_the_prefix(monkeypatch):
+    from app.api.routes import chat as chat_routes
+
+    monkeypatch.setattr(chat_routes, "_TITLE_TIMEOUT_SECONDS", 0.01)
+    repository, engine, session, _ = await _titled_setup()
+
+    async def slow():
+        await asyncio.sleep(1)
+
+    engine.title_hook = slow
+    summary = await generate_chat_session_title(session.id, repository, engine)
+    assert summary.title == "健保給付規定？"
+
+
+@pytest.mark.asyncio
+async def test_title_endpoint_does_not_regenerate():
+    repository, engine, session, _ = await _titled_setup()
+    await generate_chat_session_title(session.id, repository, engine)
+    await generate_chat_session_title(session.id, repository, engine)
+    assert len(engine.title_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_title_endpoint_keeps_a_renamed_title_without_a_model_call():
+    repository, engine, session, _ = await _titled_setup()
+    renamed = await repository.get_session(session.id)
+    renamed.title = "我的命名"
+    await repository.update_session(renamed)
+
+    summary = await generate_chat_session_title(session.id, repository, engine)
+
+    assert summary.title == "我的命名"
+    assert engine.title_calls == []
+
+
+@pytest.mark.asyncio
+async def test_title_endpoint_404s_for_an_unknown_session():
+    from uuid import uuid4
+
+    with pytest.raises(HTTPException) as error:
+        await generate_chat_session_title(uuid4(), InMemoryChatRepository(), FakeChatEngine([]))
+    assert error.value.status_code == 404

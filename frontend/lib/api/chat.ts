@@ -125,6 +125,11 @@ export async function fetchChatSession(
     return request<ChatSessionDetail>(`/chat/sessions/${encodeURIComponent(id)}`, options);
 }
 
+/** Asks the server to AI-name a session still carrying its prefix title. */
+export async function generateChatTitle(id: string): Promise<ChatSessionSummary> {
+    return request<ChatSessionSummary>(`/chat/sessions/${encodeURIComponent(id)}/title`, { method: "POST" });
+}
+
 export async function renameChatSession(id: string, title: string): Promise<ChatSessionSummary> {
     return request<ChatSessionSummary>(`/chat/sessions/${encodeURIComponent(id)}`, {
         method: "PATCH",
@@ -206,7 +211,7 @@ export type ChatEvent =
     | { type: "tool_finished"; tool: string; label: string }
     | { type: "sources"; sources: ChatSourceRef[] }
     | { type: "skill_card"; card: QaCard }
-    | { type: "done"; message_id: string; title: string }
+    | { type: "done"; message_id: string; title: string; title_pending: boolean }
     | { type: "error"; message: string; code?: string };
 
 
@@ -265,6 +270,7 @@ const CHAT_EVENTS: SseEventTable<ChatEvent> = {
         type: "done",
         message_id: stringValue(payload.message_id) ?? "",
         title: stringValue(payload.title) ?? "",
+        title_pending: payload.title_pending === true,
     }),
     error: (payload) => ({
         type: "error",
@@ -292,7 +298,7 @@ export interface ChatStreamHandlers {
     onToolFinished?: (tool: string, label: string) => void;
     onSources?: (sources: ChatSourceRef[]) => void;
     onSkillCard?: (card: QaCard) => void;
-    onDone?: (messageId: string, title: string) => void;
+    onDone?: (messageId: string, title: string, titlePending: boolean) => void;
 }
 
 /** Sends one chat turn and streams the assistant's reply through the chat v2 SSE vocabulary. */
@@ -320,7 +326,7 @@ export async function sendChatMessage(
             else if (event.type === "skill_card") handlers.onSkillCard?.(event.card);
             else if (event.type === "done") {
                 finished = true;
-                handlers.onDone?.(event.message_id, event.title);
+                handlers.onDone?.(event.message_id, event.title, event.title_pending);
             } else {
                 throw new ApiError(503, event.message, { code: event.code });
             }
