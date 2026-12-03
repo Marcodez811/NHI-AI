@@ -21,6 +21,11 @@ vi.mock("../lib/hooks/useChatSessions", () => ({
     useChatSessions: () => sessionsState,
 }));
 
+const busy = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock("../lib/hooks/useChatEngine", () => ({
+    useBusySessionIds: () => busy.ids,
+}));
+
 import { ChatSidebarSessions } from "../components/chat/ChatSidebarSessions";
 
 describe("ChatSidebarSessions", () => {
@@ -35,6 +40,16 @@ describe("ChatSidebarSessions", () => {
         cleanup();
         vi.clearAllMocks();
         pathname.current = "/chat";
+        busy.ids = [];
+    });
+
+    it("marks only conversations that are replying in the background", () => {
+        busy.ids = ["s2"];
+        render(<ChatSidebarSessions />);
+
+        const indicators = screen.getAllByLabelText("回覆中");
+        expect(indicators).toHaveLength(1);
+        expect(screen.getByRole("link", { name: /藥價調整討論/ })).toContainElement(indicators[0]);
     });
 
     it("lists recent conversations as links to /chat/<id>, highlighting the current one", () => {

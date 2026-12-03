@@ -1,116 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { ApiError } from "../api/client";
 import {
-    classifyChatAttachment,
     createChatSession,
-    linkChatDocuments,
-    linkChatFiles,
-    unlinkChatDocument,
-    unlinkChatFile,
     fetchChatSession,
-    generateChatTitle,
-    sendChatMessage,
-    uploadChatAttachment,
 } from "../api/chat";
-import type { ChatAttachment, ChatMessageRecord, ChatSourceRef } from "../api/chat";
+import type { ChatAttachment, ChatSessionDetail } from "../api/chat";
 import { parseQaCards } from "../api/qa";
-import type { QaCard } from "../api/qa";
+import { NEW_SESSION_KEY, createChatRuntimeStore } from "./chatRuntimeStore";
+import type { ChatRuntime, ChatRuntimeStore, ChatTurn, ComposerAttachment } from "./chatRuntimeStore";
+import { errorText, streamTurn, syncCompaction } from "./chatTurnRunner";
 import { useQaSkill } from "./useQaSkill";
 import type { QaContinuation } from "./useQaSkill";
-import type { ChatLimits } from "../api/config";
 import { useChatSessions } from "./useChatSessions";
-import { useClientConfig } from "./useClientConfig";
+import { newLocalId, useChatAttachments } from "./useChatAttachments";
 
-function errorText(error: unknown): string {
-    return error instanceof ApiError ? error.message : "服務暫時無法使用，請稍後再試。";
-}
-
-let localIdSeq = 0;
-function newLocalId(prefix: string): string {
-    return globalThis.crypto?.randomUUID?.() ?? `${prefix}-${Date.now()}-${++localIdSeq}`;
-}
-
-export type ToolStep = { tool: string; label: string; done: boolean };
-/** One entry of a turn's process, in the order it happened. */
-export type TraceItem = { kind: "reasoning"; text: string } | ({ kind: "tool" } & ToolStep);
-
-/**
- * One turn as rendered: server-shaped fields plus client-only streaming state.
- * `localKey` is a stable identity for matching in-flight updates; `id` itself
- * is replaced once the server assigns the real message id (`message_start`).
- */
-export type ChatTurn = ChatMessageRecord & {
-    localKey: string;
-    trace?: TraceItem[];
-    pending?: boolean;
-    errorText?: string;
-    reasoningStartedAt?: number;
-    reasoningDurationSeconds?: number;
-    reasoningStreaming?: boolean;
-    answerStarted?: boolean;
-    compacting?: boolean;
-    receivedEvent?: boolean;
-};
-
-export type ComposerAttachment = {
-    localId: string;
-    /** Absent for files and knowledge-base documents attached from elsewhere. */
-    file?: File;
-    status: "uploading" | "ready" | "failed";
-    attachment?: ChatAttachment;
-    error?: string;
-};
-
-/** Client-side echo of the server's own validation, for instant feedback before upload. */
-function validateFile(file: File, limits: ChatLimits): string | null {
-    const kind = classifyChatAttachment(file);
-    if (!kind) return "不支援的檔案類型，僅接受 PDF、DOCX、TXT、MD 或 PNG、JPEG、WEBP 圖片。";
-    const isPdf = file.name.toLowerCase().endsWith(".pdf");
-    const limit = kind === "image" ? limits.max_image_bytes : isPdf ? limits.max_pdf_bytes : limits.max_document_bytes;
-    if (file.size > limit) {
-        const limitMb = Math.round(limit / (1024 * 1024));
-        return `檔案超過大小上限（${limitMb} MB）。`;
-    }
-    return null;
-}
-
-/**
- * Owns one chat conversation: loading an existing session (or starting a new
- * one), attachments, and streaming a turn through the chat v2 SSE contract.
- * The session is created lazily on first send/attach, then the caller
- * navigates to `/chat/<id>` via the router replace triggered here.
- */
-/** Stops the thinking timer, recording how long it ran (at least 1 s). */
-function finishReasoning(turn: ChatTurn): ChatTurn {
-    return {
-        ...turn,
-        reasoningStreaming: false,
-        reasoningDurationSeconds: turn.reasoningStartedAt !== undefined && turn.reasoningDurationSeconds === undefined
-            ? Math.max(1, Math.round((Date.now() - turn.reasoningStartedAt) / 1000))
-            : turn.reasoningDurationSeconds,
-    };
-}
-
-/** Marks the oldest unfinished tool item of `tool` done, or appends a finished one if none is open. */
-function finishToolStep(turn: ChatTurn, tool: string, label: string): ChatTurn {
-    const trace = turn.trace ?? [];
-    const index = trace.findIndex((item) => item.kind === "tool" && item.tool === tool && !item.done);
-    if (index === -1) return { ...turn, receivedEvent: true, trace: [...trace, { kind: "tool", tool, label, done: true }] };
-    const next = trace.slice();
-    next[index] = { kind: "tool", tool, label, done: true };
-    return { ...turn, receivedEvent: true, trace: next };
-}
-
-/** Appends reasoning text to the trailing reasoning item, or starts a new one after a tool step. */
-function appendReasoning(trace: TraceItem[] | undefined, text: string): TraceItem[] {
-    const items = trace ?? [];
-    const last = items[items.length - 1];
-    if (last?.kind === "reasoning") return [...items.slice(0, -1), { kind: "reasoning", text: last.text + text }];
-    return [...items, { kind: "reasoning", text }];
-}
+export type { ChatTurn, ComposerAttachment, ToolStep, TraceItem } from "./chatRuntimeStore";
 
 type TurnInput = { content: string; attachmentIds: string[]; displayText: string | null };
 
@@ -190,26 +96,79 @@ function newTurnPair(content: string, attachmentIds: string[], displayText: stri
     ];
 }
 
-export function useChatSession(sessionId: string | null, defaultModel?: string) {
+const hasUploading = (attachments: ComposerAttachment[]) => attachments.some((item) => item.status === "uploading");
+
+/** Server detail as the fields of a runtime. */
+function detailPatch(detail: ChatSessionDetail): Partial<ChatRuntime> {
+    return {
+        messages: detail.messages.map((message) => ({
+            ...message,
+            cards: parseQaCards(message.cards),
+            localKey: message.id,
+            reasoningStreaming: false,
+            answerStarted: Boolean(message.content),
+        })),
+        attachmentLookup: Object.fromEntries((detail.attachments ?? []).map((item) => [item.id, item])),
+        compactedThroughMessageId: detail.compacted_through_message_id ?? null,
+        model: detail.model,
+    };
+}
+
+/**
+ * Fetches a conversation into its own runtime. A live turn keeps its local
+ * messages (the stream is the source of truth); an idle one is synced quietly.
+ */
+async function syncSession(store: ChatRuntimeStore, id: string): Promise<ChatSessionDetail | null> {
+    const wasLoaded = store.get(id).loaded;
+    try {
+        const detail = await fetchChatSession(id);
+        const live = store.get(id).busy || store.get(id).live.turnRunning;
+        store.update(id, live ? { loaded: true } : { ...detailPatch(detail), loaded: true, loadError: null });
+        return detail;
+    } catch (caught) {
+        if (!wasLoaded) store.update(id, { loadError: errorText(caught) });
+        return null;
+    }
+}
+
+/** The composer state a send clears, remembering the sent attachments for their chips. */
+function clearedComposer(runtime: ChatRuntime, attachmentIds: string[]): Partial<ChatRuntime> {
+    const sent = runtime.attachments
+        .map((item) => item.attachment)
+        .filter((item): item is ChatAttachment => Boolean(item) && attachmentIds.includes(item!.id));
+    return {
+        draft: "",
+        attachments: [],
+        attachmentLookup: { ...runtime.attachmentLookup, ...Object.fromEntries(sent.map((item) => [item.id, item])) },
+    };
+}
+
+/**
+ * Owns the chat on screen: its view of a per-conversation runtime in `store`
+ * (messages, composer, streaming turn). Every conversation keeps its own
+ * runtime, so a reply keeps streaming into its own chat while another is
+ * open. The session is created lazily on first send/attach, then the caller
+ * navigates to `/chat/<id>` via the router replace triggered here.
+ */
+export function useChatSession(sessionId: string | null, defaultModel?: string, sharedStore?: ChatRuntimeStore) {
     const router = useRouter();
     const sessionsCtx = useChatSessions();
-    const chatLimits = useClientConfig().chat;
-    const [messages, setMessages] = useState<ChatTurn[]>([]);
-    const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-    const [attachmentLookup, setAttachmentLookup] = useState<Record<string, ChatAttachment>>({});
-    const [draft, setDraft] = useState("");
-    const [model, setModel] = useState<string | undefined>(defaultModel);
-    const [loading, setLoading] = useState(Boolean(sessionId));
-    const [loadError, setLoadError] = useState<string | null>(null);
-    const [sendError, setSendError] = useState<string | null>(null);
-    const [busy, setBusy] = useState(false);
-    const [compactedThroughMessageId, setCompactedThroughMessageId] = useState<string | null>(null);
-    const controllerRef = useRef<AbortController | null>(null);
+    const [ownStore] = useState(createChatRuntimeStore);
+    const store = sharedStore ?? ownStore;
+
+    // The conversation on screen. It follows the route, except right after a
+    // session is created from the unsaved page, before the URL catches up.
+    const [view, setView] = useState({ prop: sessionId, key: sessionId ?? NEW_SESSION_KEY });
+    if (view.prop !== sessionId) setView({ prop: sessionId, key: sessionId ?? NEW_SESSION_KEY });
+    const viewKey = view.prop === sessionId ? view.key : sessionId ?? NEW_SESSION_KEY;
+    const keyRef = useRef(viewKey);
+    keyRef.current = viewKey;
+
+    const runtime = useSyncExternalStore(store.subscribe, () => store.get(viewKey), () => store.get(viewKey));
     const activeSessionId = useRef<string | null>(sessionId);
-    // Sessions created by `ensureSession` below, in this hook instance. When the
-    // `sessionId` prop catches up to one of these (the router navigating from
-    // `/chat` to `/chat/<id>` right after creation), the load effect must not
-    // reset the conversation it is actively streaming into.
+    // Sessions created by `ensureSession`. When the `sessionId` prop catches up to one of
+    // these (the router navigating from `/chat` to `/chat/<id>`), the load effect must
+    // not reset QA state or refetch the conversation it is actively streaming into.
     const selfCreatedIds = useRef<Set<string>>(new Set());
     // Declared below `ensureSession`; the ref lets the load effect reach it.
     const qaRef = useRef<ReturnType<typeof useQaSkill> | null>(null);
@@ -217,343 +176,152 @@ export function useChatSession(sessionId: string | null, defaultModel?: string) 
     // A model choice already picked for a fresh conversation should not be
     // clobbered once the model list resolves its default asynchronously.
     useEffect(() => {
-        if (!sessionId) setModel((current) => current ?? defaultModel);
-    }, [defaultModel, sessionId]);
+        if (!sessionId) store.update(NEW_SESSION_KEY, (current) => ({ model: current.model ?? defaultModel }));
+    }, [defaultModel, sessionId, store]);
 
     useEffect(() => {
         activeSessionId.current = sessionId;
-        if (sessionId && selfCreatedIds.current.has(sessionId)) {
-            // The URL just caught up to a session this hook instance already
-            // created and is streaming into; local state is the source of truth.
-            setLoading(false);
-            return;
-        }
-        setMessages([]);
-        setAttachments([]);
-        setAttachmentLookup({});
-        setCompactedThroughMessageId(null);
-        setLoadError(null);
+        if (sessionId && selfCreatedIds.current.delete(sessionId)) return;
         qaRef.current?.reset();
-        if (!sessionId) {
-            setLoading(false);
-            return;
-        }
+        if (!sessionId) return;
         let cancelled = false;
-        setLoading(true);
-        (async () => {
-            try {
-                const detail = await fetchChatSession(sessionId);
-                if (cancelled) return;
-                setMessages(detail.messages.map((message) => ({
-                    ...message,
-                    cards: parseQaCards(message.cards),
-                    localKey: message.id,
-                    reasoningStreaming: false,
-                    answerStarted: Boolean(message.content),
-                })));
-                setAttachmentLookup(Object.fromEntries((detail.attachments ?? []).map((item) => [item.id, item])));
-                setCompactedThroughMessageId(detail.compacted_through_message_id ?? null);
-                setModel(detail.model);
-                qaRef.current?.hydrate(detail);
-            } catch (caught) {
-                if (!cancelled) setLoadError(errorText(caught));
-            } finally {
-                if (!cancelled) setLoading(false);
-            }
-        })();
+        void syncSession(store, sessionId).then((detail) => {
+            if (!cancelled && detail) qaRef.current?.hydrate(detail);
+        });
         return () => {
             cancelled = true;
         };
-    }, [sessionId]);
+    }, [sessionId, store]);
 
-    const ensureSession = useCallback(async (): Promise<string> => {
-        if (activeSessionId.current) return activeSessionId.current;
-        const created = await createChatSession(model);
-        activeSessionId.current = created.id;
+    /** The session id of `key`, creating the session first for the unsaved page. */
+    const resolveSession = useCallback(async (key: string): Promise<string> => {
+        if (key !== NEW_SESSION_KEY) return key;
+        const created = await createChatSession(store.get(key).model);
         selfCreatedIds.current.add(created.id);
-        setModel(created.model);
+        store.move(NEW_SESSION_KEY, created.id);
+        store.update(created.id, { model: created.model });
         void sessionsCtx.refresh();
-        router.replace(`/chat/${created.id}`);
+        if (keyRef.current === NEW_SESSION_KEY) {
+            keyRef.current = created.id;
+            activeSessionId.current = created.id;
+            setView((current) => ({ ...current, key: created.id }));
+            router.replace(`/chat/${created.id}`);
+        }
         return created.id;
-    }, [model, router, sessionsCtx]);
+    }, [router, sessionsCtx, store]);
+
+    const ensureSession = useCallback(() => resolveSession(keyRef.current), [resolveSession]);
 
     // Filled in below `startTurn`; confirms on a card continue the flow through it.
-    const continueRef = useRef<((continuation: QaContinuation) => void) | null>(null);
-    /** A card confirm that landed while a turn was still streaming; it runs once that turn ends. */
-    const queuedContinuation = useRef<QaContinuation | null>(null);
+    const continueRef = useRef<((continuation: QaContinuation, key?: string) => void) | null>(null);
     const onQaConfirmed = useCallback((continuation: QaContinuation) => continueRef.current?.(continuation), []);
     const qa = useQaSkill(activeSessionId, ensureSession, onQaConfirmed);
     qaRef.current = qa;
     const refreshQa = qa.refresh;
+    /** The QA workspace follows the conversation on screen; a background one never touches it. */
+    const refreshQaFor = useCallback((id: string) => {
+        if (activeSessionId.current === id) void refreshQa();
+    }, [refreshQa]);
 
-    const uploadOne = useCallback((targetId: string, file: File, localId: string): Promise<ChatAttachment | null> => {
-        return uploadChatAttachment(targetId, file)
-            .then((attachment) => {
-                setAttachments((items) => items.map((item) => (item.localId === localId
-                    ? { ...item, status: attachment.status, attachment, error: attachment.error ?? undefined }
-                    : item)));
-                return attachment.status === "ready" ? attachment : null;
-            })
-            .catch((caught) => {
-                setAttachments((items) => items.map((item) => (item.localId === localId
-                    ? { ...item, status: "failed", error: errorText(caught) }
-                    : item)));
-                return null;
-            });
-    }, []);
+    const { attachFiles, attachExisting, removeAttachment } = useChatAttachments({
+        store, keyRef, activeSessionId, resolveSession, refreshQaFor,
+    });
 
-    /** Uploads files; resolves with the attachments that finished successfully. */
-    const attachFiles = useCallback(async (files: File[]): Promise<ChatAttachment[]> => {
-        const room = chatLimits.max_attachments - attachments.length;
-        const accepted = files.slice(0, Math.max(room, 0));
-        if (!accepted.length) return [];
-
-        const targetId = await ensureSession();
-        const uploads: Promise<ChatAttachment | null>[] = [];
-        for (const file of accepted) {
-            const localId = newLocalId("attachment");
-            const invalid = validateFile(file, chatLimits);
-            if (invalid) {
-                setAttachments((items) => [...items, { localId, file, status: "failed", error: invalid }]);
-                continue;
-            }
-            setAttachments((items) => [...items, { localId, file, status: "uploading" }]);
-            uploads.push(uploadOne(targetId, file, localId));
-        }
-        const done = await Promise.all(uploads);
-        void refreshQa();
-        return done.filter((item): item is ChatAttachment => item !== null);
-    }, [attachments.length, chatLimits, ensureSession, refreshQa, uploadOne]);
-
-    /** Links already-stored files or knowledge-base documents to this conversation. */
-    const attachExisting = useCallback(async (
-        source: "upload" | "knowledge_base",
-        entries: Array<Pick<ChatAttachment, "id" | "display_name" | "mime_type" | "kind" | "size_bytes">>,
-    ) => {
-        const known = new Set(attachments.map((item) => item.attachment?.id));
-        const fresh = entries
-            .filter((entry) => !known.has(entry.id))
-            .slice(0, Math.max(chatLimits.max_attachments - attachments.length, 0));
-        if (!fresh.length) return;
-        const targetId = await ensureSession();
-        const ids = fresh.map((entry) => entry.id);
-        if (source === "knowledge_base") await linkChatDocuments(targetId, ids);
-        else await linkChatFiles(targetId, ids);
-        setAttachments((items) => [
-            ...items,
-            ...fresh.map((entry) => ({
-                localId: newLocalId("attachment"),
-                status: "ready" as const,
-                attachment: {
-                    ...entry,
-                    status: "ready" as const,
-                    error: null,
-                    text_chars: null,
-                    created_at: new Date().toISOString(),
-                    source,
-                },
-            })),
-        ]);
-    }, [attachments, chatLimits, ensureSession]);
-
-    const removeAttachment = useCallback((localId: string) => {
-        setAttachments((items) => {
-            const target = items.find((item) => item.localId === localId);
-            if (target?.attachment && activeSessionId.current) {
-                // Unlink only: the file stays in "my files", the document stays in the knowledge base.
-                const unlink = target.attachment.source === "knowledge_base" ? unlinkChatDocument : unlinkChatFile;
-                void unlink(activeSessionId.current, target.attachment.id).catch(() => undefined);
-            }
-            return items.filter((item) => item.localId !== localId);
-        });
-    }, []);
-
-    const uploadsPending = attachments.some((item) => item.status === "uploading");
-
-    // Synchronous guard: `busy` state lags a render behind, so two quick triggers could both pass it.
-    const turnRunning = useRef(false);
-
-    /** Empties the composer after a send, remembering the sent attachments for their chips. */
-    const clearComposer = useCallback((attachmentIds: string[]) => {
-        setDraft("");
-        const sentAttachments = attachments
-            .map((item) => item.attachment)
-            .filter((item): item is ChatAttachment => Boolean(item) && attachmentIds.includes(item!.id));
-        if (sentAttachments.length) {
-            setAttachmentLookup((current) => ({
-                ...current,
-                ...Object.fromEntries(sentAttachments.map((item) => [item.id, item])),
-            }));
-        }
-        setAttachments([]);
-    }, [attachments]);
-
-    /** After a compacting turn: fetch where the summary ends and adopt the persisted message ids. */
-    const syncCompactionMarker = useCallback(async (targetId: string) => {
-        try {
-            const detail = await fetchChatSession(targetId);
-            if (activeSessionId.current !== targetId) return;
-            setCompactedThroughMessageId(detail.compacted_through_message_id ?? null);
-            // Earlier locally echoed user turns need their persisted ids so
-            // the compaction divider can sit beside them without a reload.
-            setMessages((items) => items.length === detail.messages.length
-                && items.every((item, index) =>
-                    item.role === detail.messages[index].role && item.content === detail.messages[index].content)
-                ? items.map((item, index) => ({ ...item, id: detail.messages[index].id }))
-                : items);
-        } catch {
-            // The stream has finished; a failed marker refresh must not discard its answer.
-        }
-    }, []);
+    // Filled in below `startTurn`; a queued confirm replays through it for its own conversation.
+    const startRef = useRef<((continuation?: QaContinuation, key?: string) => Promise<void>) | null>(null);
 
     /** Holds a card confirm made while a turn streams; true when it was queued. */
-    const queueIfStreaming = useCallback((continuation?: QaContinuation) => {
-        if (!continuation || !turnRunning.current) return false;
-        queuedContinuation.current = continuation;
+    const queueIfStreaming = useCallback((key: string, continuation?: QaContinuation) => {
+        const { live } = store.get(key);
+        if (!continuation || !live.turnRunning) return false;
+        live.queued = continuation;
         return true;
-    }, []);
+    }, [store]);
 
-    /** Replays a queued confirm once its turn ended, unless the user moved to another chat. */
-    const runQueued = useCallback((sessionId: string) => {
-        const queued = queuedContinuation.current;
-        queuedContinuation.current = null;
-        if (queued && activeSessionId.current === sessionId) continueRef.current?.(queued);
-    }, []);
+    /** Replays a queued confirm once its conversation's turn ended, wherever the user is by then. */
+    const runQueued = useCallback((key: string) => {
+        const { live } = store.get(key);
+        const queued = live.queued;
+        live.queued = null;
+        if (queued) void startRef.current?.(queued, key);
+    }, [store]);
+
+    /** Settles a turn's bookkeeping in its own runtime. */
+    const settleTurn = useCallback((targetId: string) => {
+        const { live } = store.get(targetId);
+        live.controller = null;
+        live.turnRunning = false;
+        store.update(targetId, { busy: false });
+        refreshQaFor(targetId);
+    }, [refreshQaFor, store]);
 
     /**
-     * Runs one turn. A `continuation` is an automatic follow-up (e.g. after a card confirm):
-     * it never touches the composer draft or attachments and renders as a status line.
+     * Runs one turn for the conversation `key` (the visible one by default). A `continuation`
+     * is an automatic follow-up (e.g. after a card confirm): it never touches the composer
+     * draft or attachments and renders as a status line.
      */
-    const startTurn = useCallback(async (continuation?: QaContinuation) => {
-        if (queueIfStreaming(continuation)) return;
-        const input = turnInput(continuation, draft, attachments, { busy: busy || turnRunning.current, uploadsPending });
+    const startTurn = useCallback(async (continuation?: QaContinuation, key: string = keyRef.current) => {
+        if (queueIfStreaming(key, continuation)) return;
+        const current = store.get(key);
+        const input = turnInput(continuation, current.draft, current.attachments, {
+            busy: current.busy || current.live.turnRunning, uploadsPending: hasUploading(current.attachments),
+        });
         if (!input) return;
-        const { content, attachmentIds, displayText } = input;
-        turnRunning.current = true;
-
-        setSendError(null);
-        setBusy(true);
-        if (!continuation) clearComposer(attachmentIds);
+        const { live } = store.update(key, { sendError: null, busy: true, ...(continuation ? {} : clearedComposer(current, input.attachmentIds)) });
+        live.turnRunning = true;
 
         let targetId: string;
         try {
-            targetId = await ensureSession();
+            targetId = await resolveSession(key);
         } catch (caught) {
-            setSendError(errorText(caught));
-            setBusy(false);
-            turnRunning.current = false;
+            live.turnRunning = false;
+            store.update(key, { sendError: errorText(caught), busy: false });
             return;
         }
 
-        const [userTurn, assistantTurn] = newTurnPair(content, attachmentIds, displayText);
-        const assistantLocalId = assistantTurn.localKey;
-        setMessages((items) => [...items, userTurn, assistantTurn]);
-
-        // Matches by `localKey`, which never changes, because `onMessageStart`
-        // overwrites the visible `id` with the server's real message id.
-        const updateAssistant = (update: (turn: ChatTurn) => ChatTurn) => {
-            setMessages((items) => items.map((item) => (item.localKey === assistantLocalId ? update(item) : item)));
-        };
-
+        const [userTurn, assistantTurn] = newTurnPair(input.content, input.attachmentIds, input.displayText);
+        store.update(targetId, (runtime) => ({ messages: [...runtime.messages, userTurn, assistantTurn] }));
         const controller = new AbortController();
-        controllerRef.current = controller;
-        let compacted = false;
-
-        try {
-            await sendChatMessage(
-                targetId,
-                messageRequest(input, model),
-                {
-                    onMessageStart: (messageId) => updateAssistant((turn) => ({ ...turn, id: messageId, receivedEvent: true })),
-                    onReasoningDelta: (text) => updateAssistant((turn) => ({
-                        ...turn,
-                        reasoning: (turn.reasoning ?? "") + text,
-                        trace: appendReasoning(turn.trace, text),
-                        reasoningStartedAt: turn.reasoningStartedAt ?? Date.now(),
-                        reasoningStreaming: !turn.answerStarted,
-                        receivedEvent: true,
-                    })),
-                    onCompacting: () => updateAssistant((turn) => ({ ...turn, compacting: true, receivedEvent: true })),
-                    onCompacted: (ok) => {
-                        compacted = ok;
-                        updateAssistant((turn) => ({ ...turn, compacting: false, receivedEvent: true }));
-                    },
-                    onDelta: (text) => updateAssistant((turn) => ({
-                        ...finishReasoning(turn),
-                        content: turn.content + text,
-                        answerStarted: true,
-                        receivedEvent: true,
-                    })),
-                    onToolStarted: (tool, label) => updateAssistant((turn) => ({
-                        ...turn,
-                        receivedEvent: true,
-                        trace: [...(turn.trace ?? []), { kind: "tool", tool, label, done: false }],
-                    })),
-                    onToolFinished: (tool, label) => updateAssistant((turn) => finishToolStep(turn, tool, label)),
-                    onSkillCard: (card: QaCard) => {
-                        updateAssistant((turn) => ({ ...turn, receivedEvent: true, cards: [...(turn.cards ?? []), card] }));
-                        void refreshQa();
-                    },
-                    onSources: (sources: ChatSourceRef[]) => updateAssistant((turn) => ({ ...turn, sources, receivedEvent: true })),
-                    onDone: (messageId, title, titlePending) => {
-                        updateAssistant((turn) => ({
-                            ...finishReasoning(turn), id: messageId, pending: false,
-                            compacting: false, receivedEvent: true, status: "complete",
-                        }));
-                        if (title) void sessionsCtx.refresh();
-                        if (titlePending) {
-                            void generateChatTitle(targetId)
-                                .then(() => sessionsCtx.refresh())
-                                .catch(() => undefined);
-                        }
-                    },
-                },
-                { signal: controller.signal },
-            );
-        } catch (caught) {
-            if (controller.signal.aborted) {
-                updateAssistant((turn) => ({
-                    ...finishReasoning(turn), pending: false, compacting: false, status: "interrupted",
-                }));
-            } else {
-                const message = errorText(caught);
-                setSendError(message);
-                updateAssistant((turn) => ({
-                    ...finishReasoning(turn), pending: false, compacting: false, status: "error", errorText: message,
-                }));
-            }
-        } finally {
-            controllerRef.current = null;
-            turnRunning.current = false;
-            setBusy(false);
-            void refreshQa();
-        }
-        if (compacted) await syncCompactionMarker(targetId);
+        live.controller = controller;
+        const compacted = await streamTurn({
+            store, targetId, assistantKey: assistantTurn.localKey, controller,
+            request: messageRequest(input, store.get(targetId).model),
+            hooks: { onSkillCard: () => refreshQaFor(targetId), refreshSessions: () => sessionsCtx.refresh() },
+        });
+        settleTurn(targetId);
+        if (compacted) await syncCompaction(store, targetId);
         runQueued(targetId);
-    }, [attachments, busy, clearComposer, draft, ensureSession, model, queueIfStreaming, refreshQa, runQueued, sessionsCtx, syncCompactionMarker, uploadsPending]);
+    }, [queueIfStreaming, refreshQaFor, resolveSession, runQueued, sessionsCtx, settleTurn, store]);
+
+    startRef.current = startTurn;
+    continueRef.current = (continuation, key) => { void startTurn(continuation, key); };
 
     const send = useCallback(() => startTurn(), [startTurn]);
-    continueRef.current = (continuation) => { void startTurn(continuation); };
-
     const stop = useCallback(() => {
-        controllerRef.current?.abort();
-    }, []);
+        store.get(keyRef.current).live.controller?.abort();
+    }, [store]);
+    const setDraft = useCallback((draft: string) => {
+        store.update(keyRef.current, { draft });
+    }, [store]);
+    const setModel = useCallback((model: string) => {
+        store.update(keyRef.current, { model });
+    }, [store]);
 
     return {
-        sessionId: activeSessionId.current,
-        messages,
-        compactedThroughMessageId,
-        attachments,
-        attachmentLookup,
-        draft,
+        sessionId: viewKey === NEW_SESSION_KEY ? null : viewKey,
+        messages: runtime.messages,
+        compactedThroughMessageId: runtime.compactedThroughMessageId,
+        attachments: runtime.attachments,
+        attachmentLookup: runtime.attachmentLookup,
+        draft: runtime.draft,
         setDraft,
-        model,
+        model: runtime.model,
         setModel,
-        loading,
-        loadError,
-        sendError,
-        busy,
-        uploadsPending,
+        loading: viewKey !== NEW_SESSION_KEY && !runtime.loaded && !runtime.loadError,
+        loadError: runtime.loadError,
+        sendError: runtime.sendError,
+        busy: runtime.busy,
+        uploadsPending: hasUploading(runtime.attachments),
         attachFiles,
         attachExisting,
         removeAttachment,

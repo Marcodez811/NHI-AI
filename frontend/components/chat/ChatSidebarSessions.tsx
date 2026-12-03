@@ -16,6 +16,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useBusySessionIds } from "@/lib/hooks/useChatEngine"
 import { useChatSessions } from "@/lib/hooks/useChatSessions"
 
 const UNTITLED = "未命名對話"
@@ -41,6 +42,7 @@ export function ChatSidebarSessions() {
   const pathname = usePathname() ?? ""
   const router = useRouter()
   const { sessions, rename, remove } = useChatSessions()
+  const busyIds = useBusySessionIds()
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState("")
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null)
@@ -102,6 +104,9 @@ export function ChatSidebarSessions() {
               className="flex h-full min-w-0 flex-1 items-center rounded-lg pr-8 pl-2 text-sm text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
             >
               <span className={cn("min-w-0 flex-1 truncate", !named && "text-muted-foreground")}>{label}</span>
+              {busyIds.includes(session.id) && (
+                <span role="status" aria-label="回覆中" className="ml-2 size-1.5 shrink-0 animate-pulse rounded-full bg-primary" />
+              )}
               {!named && <span className="ml-2 shrink-0 text-xs text-muted-foreground/70 group-hover/session:hidden">{shortDate(session.updated_at)}</span>}
             </Link>
             <DropdownMenu>
