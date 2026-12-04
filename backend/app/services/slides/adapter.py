@@ -350,16 +350,17 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
                 workspace / "work" / "sources.json",
             )
         if stage == "author":
-            return (
+            paths = (
                 workspace / "work" / "evidence.json",
                 workspace / "work" / "sources.json",
                 workspace / "work" / "extracted" / "assets",
                 workspace / "template",
-                # The human-approved outline (Stage 5); absent on a run whose
-                # workflow never declares a planner, so this grant is a no-op
-                # for those workflows.
-                workspace / "work" / "outline.json",
             )
+            # The human-approved outline (Stage 5) only exists when the planner
+            # ran. The sandbox builder resolves every grant strictly, so a
+            # missing file must be left out rather than granted.
+            outline = workspace / "work" / "outline.json"
+            return (*paths, outline) if outline.is_file() else paths
         if stage == "reviewer":
             return (
                 workspace / "work" / "evidence.json",

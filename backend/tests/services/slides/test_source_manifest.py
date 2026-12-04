@@ -198,3 +198,16 @@ def test_pptx_nhi_tw_skill_matches_backend_citation_contract() -> None:
     for instruction in ("work/slide_citations.json", "{{CITATION}}", "{{REFERENCES}}",
                         "Never type citation text, source names, locators, or `[N]` markers"):
         assert instruction in skill_text
+
+
+def test_author_grants_outline_only_when_the_planner_wrote_one(tmp_path: Path) -> None:
+    # The bubblewrap builder resolves every grant strictly, so granting a missing
+    # outline.json (planner disabled) used to fail every author run.
+    adapter = SlidesWorkflowAdapter()
+    outline = tmp_path / "work" / "outline.json"
+
+    assert outline not in adapter.stage_read_only_paths("author", tmp_path)
+
+    outline.parent.mkdir(parents=True)
+    outline.write_text("{}", encoding="utf-8")
+    assert outline in adapter.stage_read_only_paths("author", tmp_path)
