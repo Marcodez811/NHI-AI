@@ -58,6 +58,43 @@ function isTerminal(status: string | undefined | null): boolean {
     return status ? TERMINAL_STATUSES.has(status) : false;
 }
 
+function pickSelection(runs: AgentRunSummary[], currentId: string | null): string | null {
+    if (currentId && runs.some((run) => run.run_id === currentId)) return currentId;
+    return runs[0]?.run_id ?? null;
+}
+
+interface EventPageOptions {
+    startCursor: number;
+    targetSequence: number;
+    limit: number;
+    signal: AbortSignal;
+    isStale: () => boolean;
+}
+
+/**
+ * Page through events after ``startCursor`` until ``targetSequence``. Returns
+ * null when the load went stale, so callers never commit a partial cursor.
+ */
+async function fetchEventPages(
+    runId: string,
+    { startCursor, targetSequence, limit, signal, isStale }: EventPageOptions,
+): Promise<{ cursor: number; lifecycle: Map<number, AgentEvent> } | null> {
+    let cursor = startCursor;
+    const lifecycle = new Map<number, AgentEvent>();
+    do {
+        const previousCursor = cursor;
+        const page = await fetchAgentRunEvents(runId, { after: cursor, limit, signal });
+        if (isStale()) return null;
+        for (const event of page.events) {
+            cursor = Math.max(cursor, event.sequence);
+            if (LIFECYCLE_EVENT_TYPES.has(event.event_type)) lifecycle.set(event.sequence, event);
+        }
+        cursor = Math.max(cursor, page.next_after ?? cursor);
+        if (!page.events.length || cursor <= previousCursor) break;
+    } while (cursor < targetSequence);
+    return { cursor, lifecycle };
+}
+
 /**
  * Polls the gated agent telemetry endpoints. Event cursors are sequence based,
  * so reconnects and overlapping list/detail responses cannot duplicate rows.
@@ -76,6 +113,8 @@ export function useAgentDevRuns(
     const listRequest = useRef<AbortController | null>(null);
     const detailRequest = useRef<AbortController | null>(null);
     const inFlight = useRef(false);
+    const pendingForced = useRef(false);
+    const selectionGeneration = useRef(0);
 
     const [runs, setRuns] = useState<AgentRunSummary[]>([]);
     const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -88,6 +127,7 @@ export function useAgentDevRuns(
     const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
 
     const resetEvents = useCallback(() => {
+        selectionGeneration.current += 1;
         eventCursor.current = 0;
         eventsBySequence.current.clear();
         setEvents([]);
@@ -97,117 +137,115 @@ export function useAgentDevRuns(
         if (!runId || runId === selectedRunIdRef.current) return;
         selectedRunIdRef.current = runId;
         terminalRunRef.current = false;
+        detailRequest.current?.abort();
         setSelectedRunId(runId);
         setSnapshot(null);
         setDetailError(null);
         resetEvents();
     }, [resetEvents]);
 
+    const isMounted = useCallback(() => typeof window !== "undefined" && mounted.current, []);
+    const isGone = useCallback((signal: AbortSignal) => !isMounted() || signal.aborted, [isMounted]);
+
+    const commitDetail = useCallback((
+        nextSnapshot: AgentRunSnapshot,
+        { cursor, lifecycle }: { cursor: number; lifecycle: Map<number, AgentEvent> },
+    ) => {
+        eventCursor.current = cursor;
+        for (const [sequence, event] of lifecycle) eventsBySequence.current.set(sequence, event);
+        setSnapshot(nextSnapshot);
+        terminalRunRef.current = isTerminal(nextSnapshot.status) && cursor >= nextSnapshot.last_sequence;
+        setDetailError(null);
+        setEvents([...eventsBySequence.current.values()].sort((a, b) => a.sequence - b.sequence));
+        setLastUpdatedAt(new Date());
+    }, []);
+
     const loadDetail = useCallback(async (runId: string, signal: AbortSignal) => {
         setDetailLoading(true);
+        const generation = selectionGeneration.current;
+        const isStale = () => isGone(signal) || selectionGeneration.current !== generation;
         try {
             // Read the snapshot first so a terminal run gives us a fixed
             // sequence target. The event stream is paginated, and fetching
             // only one page can otherwise leave a terminal run incomplete.
             const nextSnapshot = await fetchAgentRun(runId, { signal });
-            if (typeof window === "undefined" || !mounted.current || signal.aborted || selectedRunIdRef.current !== runId) return;
-
-            let page = await fetchAgentRunEvents(runId, {
-                after: eventCursor.current,
+            if (isStale()) return;
+            const fetched = await fetchEventPages(runId, {
+                startCursor: eventCursor.current,
+                targetSequence: nextSnapshot.last_sequence,
                 limit: eventLimit,
                 signal,
+                isStale,
             });
-            let cursor = eventCursor.current;
-
-            const consumePage = (events: AgentEvent[], nextAfter: number | null) => {
-                const previousCursor = cursor;
-                for (const event of events) {
-                    if (event.sequence > cursor) cursor = event.sequence;
-                    if (LIFECYCLE_EVENT_TYPES.has(event.event_type)) {
-                        eventsBySequence.current.set(event.sequence, event);
-                    }
-                }
-                if (nextAfter !== null && nextAfter > cursor) cursor = nextAfter;
-                return cursor > previousCursor;
-            };
-
-            consumePage(page.events, page.next_after);
-            while (cursor < nextSnapshot.last_sequence && page.events.length > 0) {
-                const previousCursor = cursor;
-                page = await fetchAgentRunEvents(runId, {
-                    after: cursor,
-                    limit: eventLimit,
-                    signal,
-                });
-                if (typeof window === "undefined" || !mounted.current || signal.aborted || selectedRunIdRef.current !== runId) return;
-                const advanced = consumePage(page.events, page.next_after);
-                if (!advanced || cursor <= previousCursor) break;
-            }
-
-            if (typeof window === "undefined" || !mounted.current || signal.aborted || selectedRunIdRef.current !== runId) return;
-            eventCursor.current = cursor;
-            setSnapshot(nextSnapshot);
-            terminalRunRef.current = isTerminal(nextSnapshot.status) && cursor >= nextSnapshot.last_sequence;
-            setDetailError(null);
-            setEvents(
-                [...eventsBySequence.current.values()].sort((a, b) => a.sequence - b.sequence),
-            );
-            setLastUpdatedAt(new Date());
+            // A selection change mid-load cleared the timeline; committing
+            // this load's cursor would skip the events before it.
+            if (fetched && !isStale()) commitDetail(nextSnapshot, fetched);
         } catch (requestError) {
-            if (typeof window === "undefined" || !mounted.current || signal.aborted) return;
+            if (isGone(signal)) return;
             setDetailError(asApiError(requestError, "代理執行詳情暫時無法載入。"));
         } finally {
-            if (typeof window !== "undefined" && mounted.current) setDetailLoading(false);
+            if (isMounted()) setDetailLoading(false);
         }
-    }, [eventLimit]);
+    }, [commitDetail, eventLimit, isGone, isMounted]);
 
-    const refreshRuns = useCallback(async (forceDetail = false) => {
-        if (!mounted.current || inFlight.current) return;
-        inFlight.current = true;
+    const applySelection = useCallback((runId: string | null) => {
+        selectedRunIdRef.current = runId;
+        terminalRunRef.current = false;
+        setSelectedRunId(runId);
+        setSnapshot(null);
+        setDetailError(null);
+        resetEvents();
+    }, [resetEvents]);
+
+    const refreshDetail = useCallback(async (runId: string) => {
+        detailRequest.current?.abort();
+        const detailController = new AbortController();
+        detailRequest.current = detailController;
+        await loadDetail(runId, detailController.signal);
+    }, [loadDetail]);
+
+    const fetchAndApplyRuns = useCallback(async (forceDetail: boolean) => {
         const controller = new AbortController();
         listRequest.current = controller;
         try {
             const response: AgentRunListResponse = await fetchAgentRuns(runLimit, {
                 signal: controller.signal,
             });
-            if (typeof window === "undefined" || !mounted.current || controller.signal.aborted) return;
+            if (isGone(controller.signal)) return;
             setRuns(response.runs);
             setError(null);
             setLoading(false);
             setLastUpdatedAt(new Date());
 
-            const currentId = selectedRunIdRef.current;
-            const nextSelected = currentId && response.runs.some((run) => run.run_id === currentId)
-                ? currentId
-                : response.runs[0]?.run_id ?? null;
-            if (nextSelected && nextSelected !== currentId) {
-                selectedRunIdRef.current = nextSelected;
-                terminalRunRef.current = false;
-                setSelectedRunId(nextSelected);
-                setSnapshot(null);
-                setDetailError(null);
-                resetEvents();
-            }
-            if (nextSelected && (forceDetail || !terminalRunRef.current)) {
-                detailRequest.current?.abort();
-                const detailController = new AbortController();
-                detailRequest.current = detailController;
-                await loadDetail(nextSelected, detailController.signal);
-            } else if (!nextSelected) {
-                selectedRunIdRef.current = null;
-                terminalRunRef.current = false;
-                setSelectedRunId(null);
-                setSnapshot(null);
-                resetEvents();
-            }
+            const nextSelected = pickSelection(response.runs, selectedRunIdRef.current);
+            if (nextSelected !== selectedRunIdRef.current) applySelection(nextSelected);
+            if (nextSelected && (forceDetail || !terminalRunRef.current)) await refreshDetail(nextSelected);
         } catch (requestError) {
-            if (typeof window === "undefined" || !mounted.current || controller.signal.aborted) return;
+            if (isGone(controller.signal)) return;
             setError(asApiError(requestError, "代理執行清單暫時無法載入。"));
             setLoading(false);
+        }
+    }, [applySelection, isGone, refreshDetail, runLimit]);
+
+    const refreshRuns = useCallback(async function run(forceDetail = false): Promise<void> {
+        if (!mounted.current) return;
+        if (inFlight.current) {
+            // Interval ticks can be dropped, but a forced refresh (manual or
+            // after selecting a run) must run once the current poll ends.
+            if (forceDetail) pendingForced.current = true;
+            return;
+        }
+        inFlight.current = true;
+        try {
+            await fetchAndApplyRuns(forceDetail);
         } finally {
             inFlight.current = false;
         }
-    }, [loadDetail, resetEvents, runLimit]);
+        if (pendingForced.current && mounted.current) {
+            pendingForced.current = false;
+            await run(true);
+        }
+    }, [fetchAndApplyRuns]);
 
     const refresh = useCallback(async () => {
         await refreshRuns(true);

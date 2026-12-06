@@ -220,4 +220,94 @@ describe("useAgentDevRuns", () => {
             message: "Agent telemetry is temporarily unavailable.",
         });
     });
+
+    it("loads a run selected while a poll is mid-detail without waiting for the next tick", async () => {
+        const runA = snapshot({ run_id: "A" });
+        const runB = snapshot({ run_id: "B", message: "B detail" });
+        vi.mocked(api.fetchAgentRuns).mockResolvedValue({
+            runs: [runA, runB].map((run) => ({ ...run })),
+        });
+        let hang = false;
+        vi.mocked(api.fetchAgentRun).mockImplementation((runId, options) => {
+            if (runId === "A" && hang) {
+                return new Promise((_resolve, reject) => {
+                    options?.signal?.addEventListener("abort", () =>
+                        reject(new DOMException("aborted", "AbortError")),
+                    );
+                });
+            }
+            return Promise.resolve(runId === "A" ? runA : runB);
+        });
+        const { result } = renderHook(() => useAgentDevRuns({ pollIntervalMs: 60_000 }));
+        await waitFor(() => expect(result.current.snapshot?.run_id).toBe("A"));
+        await waitFor(() => expect(result.current.detailLoading).toBe(false));
+
+        hang = true;
+        let first: Promise<void> = Promise.resolve();
+        act(() => {
+            first = result.current.refresh();
+        });
+        await waitFor(() => expect(api.fetchAgentRun).toHaveBeenCalledTimes(2));
+        act(() => {
+            result.current.selectRun("B");
+        });
+        await act(async () => {
+            await result.current.refresh();
+        });
+        await waitFor(() => expect(result.current.snapshot?.run_id).toBe("B"));
+        await act(async () => {
+            await first;
+        });
+        expect(result.current.selectedRunId).toBe("B");
+        expect(result.current.snapshot?.message).toBe("B detail");
+    });
+
+    it("re-fetches early events after switching A to B to A during an in-flight load", async () => {
+        const runA = snapshot({ run_id: "A", last_sequence: 2 });
+        const runB = snapshot({ run_id: "B" });
+        vi.mocked(api.fetchAgentRuns).mockResolvedValue({ runs: [runA, runB] });
+        let release: (value: AgentRunSnapshot) => void = () => {};
+        let hang = false;
+        vi.mocked(api.fetchAgentRun).mockImplementation((runId) => {
+            if (runId === "A" && hang) {
+                hang = false;
+                return new Promise((resolve) => {
+                    release = resolve;
+                });
+            }
+            return Promise.resolve(runId === "A" ? runA : runB);
+        });
+        vi.mocked(api.fetchAgentRunEvents).mockImplementation(async (runId, params) => {
+            const after = params?.after ?? 0;
+            const all = runId === "A" ? [event(1, "A"), event(2, "A")] : [];
+            const events = all.filter((item) => item.sequence > after);
+            return { events, after, next_after: events.length ? events.at(-1)!.sequence : null };
+        });
+        const { result } = renderHook(() => useAgentDevRuns({ pollIntervalMs: 60_000 }));
+        await waitFor(() => expect(result.current.events).toHaveLength(2));
+        await waitFor(() => expect(result.current.detailLoading).toBe(false));
+
+        hang = true;
+        act(() => {
+            void result.current.refresh();
+        });
+        await waitFor(() => expect(hang).toBe(false));
+        act(() => {
+            result.current.selectRun("B");
+        });
+        act(() => {
+            result.current.selectRun("A");
+        });
+        await act(async () => {
+            release(runA);
+            await result.current.refresh();
+        });
+
+        await waitFor(() =>
+            expect(result.current.events.map((item) => item.sequence)).toEqual([1, 2]),
+        );
+        const calls = vi.mocked(api.fetchAgentRunEvents).mock.calls;
+        expect(calls.length).toBeGreaterThan(1);
+        expect(calls.at(-1)?.[1]?.after).toBe(0);
+    });
 });

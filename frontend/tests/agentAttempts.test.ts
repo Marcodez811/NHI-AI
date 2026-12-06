@@ -81,4 +81,18 @@ describe("nodeLabel", () => {
     it("preserves an unknown node id", () => {
         expect(nodeLabel({ node_id: "future_node" })).toBe("future_node");
     });
+
+    it("keeps an event-derived terminal status when the snapshot is older", () => {
+        const attempts = deriveAgentAttempts(
+            [
+                event(1, "node_started", "2026-01-01T00:00:00Z", 1),
+                event(2, "node_completed", "2026-01-01T00:00:05Z", 1, 5_000),
+            ],
+            [{ ...node, attempt: 1, started_at: "2026-01-01T00:00:00Z", finished_at: null }],
+            new Date("2026-01-01T00:00:13Z").valueOf(),
+        );
+        const [first] = attempts.get("author") ?? [];
+        expect(first.status).toBe("completed");
+        expect(first.finishedAt).toBe("2026-01-01T00:00:05Z");
+    });
 });

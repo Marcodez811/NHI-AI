@@ -19,6 +19,52 @@ function elapsed(startedAt: string | null, finishedAt: string | null, now: numbe
     return Number.isNaN(start) || Number.isNaN(end) ? null : Math.max(0, end - start);
 }
 
+const keyFor = (nodeId: string, attempt: number) => `${nodeId}:${attempt}`;
+const isTerminalStatus = (status: string) => status === "completed" || status === "failed";
+
+function applyLifecycleEvent(current: AgentAttemptView | undefined, event: AgentEvent & { node_id: string; attempt: number }): AgentAttemptView {
+    const next = current ?? {
+        nodeId: event.node_id,
+        attempt: event.attempt,
+        status: "running",
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+    };
+    if (event.event_type === "node_started") {
+        next.status = "running";
+        next.startedAt = next.startedAt ?? event.occurred_at;
+    } else {
+        next.status = event.event_type === "node_completed" ? "completed" : "failed";
+        next.finishedAt = event.occurred_at;
+        next.durationMs = event.duration_ms;
+    }
+    return next;
+}
+
+function mergeSnapshot(current: AgentAttemptView | undefined, node: AgentNodeSnapshot & { attempt: number }): AgentAttemptView {
+    const snapshotAttempt: AgentAttemptView = {
+        nodeId: node.node_id,
+        attempt: node.attempt,
+        status: node.status,
+        startedAt: node.started_at,
+        finishedAt: node.finished_at,
+        durationMs: node.duration_ms,
+    };
+    if (!current) return snapshotAttempt;
+    // The snapshot is read before the events, so it can lag them. Within one
+    // attempt the lifecycle only moves forward, so a terminal event status
+    // outranks an older non-terminal snapshot.
+    const keepEventStatus = isTerminalStatus(current.status) && !isTerminalStatus(snapshotAttempt.status);
+    return {
+        ...current,
+        status: keepEventStatus ? current.status : (snapshotAttempt.status || current.status),
+        startedAt: current.startedAt ?? snapshotAttempt.startedAt,
+        finishedAt: snapshotAttempt.finishedAt ?? current.finishedAt,
+        durationMs: snapshotAttempt.durationMs ?? current.durationMs,
+    };
+}
+
 /** Reconstruct activation history from lifecycle events; snapshots hold latest only. */
 export function deriveAgentAttempts(
     events: AgentEvent[],
@@ -26,49 +72,17 @@ export function deriveAgentAttempts(
     now = Date.now(),
 ): Map<string, AgentAttemptView[]> {
     const byKey = new Map<string, AgentAttemptView>();
-    const keyFor = (nodeId: string, attempt: number) => `${nodeId}:${attempt}`;
 
     for (const event of events) {
         if (!event.node_id || event.attempt === null || !NODE_LIFECYCLE_EVENTS.has(event.event_type)) continue;
         const key = keyFor(event.node_id, event.attempt);
-        const current = byKey.get(key) ?? {
-            nodeId: event.node_id,
-            attempt: event.attempt,
-            status: "running",
-            startedAt: null,
-            finishedAt: null,
-            durationMs: null,
-        };
-        if (event.event_type === "node_started") {
-            current.status = "running";
-            current.startedAt = current.startedAt ?? event.occurred_at;
-        } else {
-            current.status = event.event_type === "node_completed" ? "completed" : "failed";
-            current.finishedAt = event.occurred_at;
-            current.durationMs = event.duration_ms;
-        }
-        byKey.set(key, current);
+        byKey.set(key, applyLifecycleEvent(byKey.get(key), { ...event, node_id: event.node_id, attempt: event.attempt }));
     }
 
     for (const node of nodes) {
         if (node.attempt === null) continue;
         const key = keyFor(node.node_id, node.attempt);
-        const current = byKey.get(key);
-        const snapshotAttempt: AgentAttemptView = {
-            nodeId: node.node_id,
-            attempt: node.attempt,
-            status: node.status,
-            startedAt: node.started_at,
-            finishedAt: node.finished_at,
-            durationMs: node.duration_ms,
-        };
-        byKey.set(key, current ? {
-            ...current,
-            status: snapshotAttempt.status || current.status,
-            startedAt: current.startedAt ?? snapshotAttempt.startedAt,
-            finishedAt: snapshotAttempt.finishedAt ?? current.finishedAt,
-            durationMs: snapshotAttempt.durationMs ?? current.durationMs,
-        } : snapshotAttempt);
+        byKey.set(key, mergeSnapshot(byKey.get(key), { ...node, attempt: node.attempt }));
     }
 
     const byNode = new Map<string, AgentAttemptView[]>();

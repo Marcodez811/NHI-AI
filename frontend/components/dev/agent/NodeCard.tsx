@@ -22,15 +22,16 @@ export function NodeCard({
     attempts: AgentAttemptView[];
     now: number;
 }) {
-    const iconClass = node.status === "running"
+    const currentAttempt = attempts.find((item) => item.attempt === node.attempt) ?? attempts.at(-1);
+    const status = currentAttempt?.status ?? node.status;
+    const iconClass = status === "running"
         ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-        : node.status === "completed"
+        : status === "completed"
             ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
-            : node.status === "failed"
+            : status === "failed"
                 ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
                 : "bg-secondary text-muted-foreground";
 
-    const currentAttempt = attempts.find((item) => item.attempt === node.attempt) ?? attempts.at(-1);
     const cumulativeMs = attempts.reduce((total, item) => total + (item.durationMs ?? 0), 0);
     const completedAttempts = attempts.filter((item) => item.status === "completed" || item.status === "failed").length;
 
@@ -38,12 +39,12 @@ export function NodeCard({
         <article className="min-w-0 rounded-lg border border-border bg-card p-4 shadow-sm">
             <div className="flex items-start gap-3">
                 <span className={`mt-1 flex size-7 shrink-0 items-center justify-center rounded-full ${iconClass}`}>
-                    <StatusIcon status={node.status} />
+                    <StatusIcon status={status} />
                 </span>
                 <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="truncate text-sm font-semibold">{nodeLabel(node)}</h3>
-                        <span className={`text-xs font-medium ${statusTextClass(node.status)}`}>{statusLabel(node.status)}</span>
+                        <span className={`text-xs font-medium ${statusTextClass(status)}`}>{statusLabel(status)}</span>
                     </div>
                     <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground">{node.node_id}</p>
                 </div>
