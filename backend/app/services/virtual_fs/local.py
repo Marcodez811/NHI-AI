@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from app.models.slides import DocumentResolver, SUPPORTED_SLIDE_SOURCE_EXTENSIONS
+from app.services.documents.storage import CHAT_TEXT_SUFFIX
 
 # Backwards-compatible import surface for callers that used the resolver's
 # old module-level constant. The value itself is owned by models.slides.
@@ -45,7 +46,7 @@ class SharedVolumeDocumentResolver(DocumentResolver):
             if not _is_within(resolved_dir, root):
                 raise DocumentResolutionError
 
-            entries = list(document_dir.iterdir())
+            entries = [entry for entry in document_dir.iterdir() if not entry.name.endswith(CHAT_TEXT_SUFFIX)]
             if len(entries) != 1:
                 raise DocumentResolutionError
             source = entries[0]

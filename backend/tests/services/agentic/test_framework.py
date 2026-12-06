@@ -460,6 +460,27 @@ async def test_execute_workflow_returns_safe_failure_for_unknown_workflow(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_execute_workflow_surfaces_exception_public_message(tmp_path):
+    from app.services.virtual_fs import DocumentResolutionError
+
+    class ResolvingAdapter(EchoAdapter):
+        def build_prompt(self, value, workspace, **kwargs):
+            raise DocumentResolutionError()
+
+    events = []
+    result = await execute_workflow(
+        AgentTaskPayload(job_id="job", workflow="echo", input={}),
+        registry=WorkflowRegistry({"echo": ResolvingAdapter()}),
+        workspace_root=tmp_path,
+        progress_callback=events.append,
+    )
+    assert result.status == WorkflowStatus.FAILED
+    assert result.error == "Source documents are unavailable."
+    failed = [event for event in events if event["phase"] == "failed"]
+    assert failed and failed[-1]["message"] == "Source documents are unavailable."
+
+
+@pytest.mark.asyncio
 async def test_execute_workflow_typed_publication(tmp_path):
     registry = WorkflowRegistry({"echo": EchoAdapter()})
     runner = CodexRunner(codex_factory=FakeCodex, api_key=SecretStr("key"), timeout_seconds=2, heartbeat_seconds=0)

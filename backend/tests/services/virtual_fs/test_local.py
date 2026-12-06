@@ -42,3 +42,30 @@ async def test_rejects_symlinked_source(tmp_path):
 
     with pytest.raises(DocumentResolutionError):
         await SharedVolumeDocumentResolver(tmp_path).resolve_many([document_id])
+
+
+@pytest.mark.asyncio
+async def test_ignores_chat_text_cache_beside_source(tmp_path):
+    document_id = uuid4()
+    document_dir = tmp_path / str(document_id)
+    document_dir.mkdir()
+    source = document_dir / "source.docx"
+    source.write_bytes(b"docx")
+    (document_dir / "source.docx.v2.chat-text").write_text("cached", encoding="utf-8")
+
+    resolved = await SharedVolumeDocumentResolver(tmp_path).resolve_many([document_id])
+
+    assert resolved == [source.resolve()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entries", [["source.docx.v2.chat-text"], ["one.txt", "two.md", "one.txt.v1.chat-text"]])
+async def test_chat_text_cache_does_not_count_as_source(tmp_path, entries):
+    document_id = uuid4()
+    document_dir = tmp_path / str(document_id)
+    document_dir.mkdir()
+    for name in entries:
+        (document_dir / name).write_text("x", encoding="utf-8")
+
+    with pytest.raises(DocumentResolutionError):
+        await SharedVolumeDocumentResolver(tmp_path).resolve_many([document_id])

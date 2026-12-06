@@ -1513,13 +1513,19 @@ async def _execute_workflow(
             finished_at=datetime.now(timezone.utc),
             error=message,
         )
-    except Exception:
+    except Exception as exc:
         logger.exception(
             "Agent workflow failed",
             workflow=getattr(payload, "workflow", "unknown"),
             job_id=str(getattr(payload, "job_id", "unknown")),
         )
-        await _emit_phase(progress_callback, AgentPhase.FAILED)
+        public_message = getattr(exc, "public_message", None)
+        failure_message = (
+            safe_error(public_message, "Workflow execution failed.")
+            if isinstance(public_message, str) and public_message.strip()
+            else None
+        )
+        await _emit_phase(progress_callback, AgentPhase.FAILED, failure_message)
 
         return AgentTaskResult(
             job_id=getattr(payload, "job_id", "unknown"),
@@ -1529,7 +1535,7 @@ async def _execute_workflow(
             output=None,
             started_at=started,
             finished_at=datetime.now(timezone.utc),
-            error="Workflow execution failed.",
+            error=failure_message or "Workflow execution failed.",
         )
     finally:
         if settings_token is not None:
