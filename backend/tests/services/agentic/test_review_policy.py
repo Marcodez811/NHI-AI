@@ -130,6 +130,27 @@ def test_normalization_rejects_omitted_previous_blocker():
         raise AssertionError("expected omitted blocker to be rejected")
 
 
+def test_normalization_ignores_model_invented_ids_without_previous_round():
+    normalized = normalize_review_outcome(
+        review(
+            finding(issue_key="a", finding_id="slide-01-enrollment-period"),
+            finding(issue_key="b", finding_id="slide-02-other"),
+        ),
+        None,
+        attempt=1,
+    )
+    assert [item.finding_id for item in normalized.findings] == ["review-1-finding-1", "review-1-finding-2"]
+    with pytest.raises(ValueError, match="duplicate"):
+        normalize_review_outcome(
+            review(
+                finding(issue_key="a", finding_id="x"),
+                finding(issue_key="a", finding_id="y"),
+            ),
+            None,
+            attempt=1,
+        )
+
+
 def test_normalization_allows_location_and_prose_updates_for_existing_finding():
     first, _ = evaluate(review(finding(issue_key="unsupported-claim")), attempt=1)
     updated = normalize_review_outcome(

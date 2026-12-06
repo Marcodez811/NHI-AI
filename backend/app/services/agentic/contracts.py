@@ -188,7 +188,9 @@ def normalize_review_outcome(
     The reviewer receives IDs for the previous round's open blockers and must
     return each one exactly once.  A newly worded finding with the same
     structured identity inherits the prior ID, preventing wording changes from
-    resetting the stagnation counter.
+    resetting the stagnation counter.  With no previous round there is no
+    continuity to check, so any finding_id the model invented is ignored and a
+    fresh ID is generated.
     """
 
     previous_findings = {item.finding_id: item for item in (previous.findings if previous else ()) if item.finding_id}
@@ -217,7 +219,7 @@ def normalize_review_outcome(
             raise ValueError("semantic review contained duplicate finding identities")
         seen_identities.add(identity)
 
-        finding_id = item.finding_id
+        finding_id = item.finding_id if previous is not None else None
         if finding_id is not None:
             if finding_id not in previous_findings:
                 raise ValueError("semantic review referenced an unknown previous finding")
