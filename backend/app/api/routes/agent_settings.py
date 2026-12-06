@@ -124,6 +124,18 @@ def _validate_pair(stage: str, runner: str, model: str) -> None:
         raise HTTPException(422, "所選模型提供者尚未設定 API 金鑰。")
 
 
+def _validate_effort(model: str, effort) -> None:
+    if effort is None:
+        return
+    value = getattr(effort, "value", effort)
+    if value in ("xhigh", "max"):
+        raise HTTPException(422, "此推理程度已不再開放。")
+    plain = model.removeprefix("litellm/openai/")
+    entry = next((m for m in settings.catalog_models if m.id in (model, plain)), None)
+    if entry is not None and value not in [str(e) for e in entry.efforts]:
+        raise HTTPException(422, "所選模型不支援此推理程度。")
+
+
 @router.get("/{workflow}")
 def get_agent_settings(workflow: str, session: Session = Depends(get_session)):
     stage_names = _stages_for_workflow(workflow)
@@ -145,6 +157,7 @@ def put_agent_settings(workflow: str, stage: str, body: Any = Body(None), sessio
     runner = submitted.runner if submitted.runner is not None else _environment_value(stage, "runner")
     model = submitted.model if submitted.model is not None else _environment_value(stage, "model")
     _validate_pair(stage, runner, model)
+    _validate_effort(model, submitted.reasoning_effort)
     row = session.get(AgentStageSettings, (workflow, stage))
     if row is None:
         row = AgentStageSettings(workflow=workflow, stage=stage)

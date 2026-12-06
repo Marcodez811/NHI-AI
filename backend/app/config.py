@@ -28,6 +28,14 @@ class ModelEntry(BaseModel):
     provider: Literal["openai", "anthropic", "gemini"]
     context_window: int = Field(default=128_000, gt=0)
     use: list[Literal["chat", "agents", "codex"]] = Field(min_length=1)
+    efforts: list[AgentReasoningEffort] = Field(
+        default_factory=lambda: [
+            AgentReasoningEffort.LOW,
+            AgentReasoningEffort.MEDIUM,
+            AgentReasoningEffort.HIGH,
+        ],
+        min_length=1,
+    )
 
 
 # Nested YAML path -> flat ``Settings`` field. Env var names are unchanged.

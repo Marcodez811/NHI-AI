@@ -2,56 +2,67 @@
 # Secrets and deployment values (keys, URLs, paths, workers, queues) live in .env.
 # Resolution order: .env (environment) > this file > code default.
 models:                       # the model catalog; order = picker order
+  # efforts = provider-supported reasoning levels, capped at high (checked 2026-12-06)
   - id: litellm/anthropic/claude-fable-5-2
     label: Claude Fable 5.2
     provider: anthropic
     context_window: 128000    # conservative until verified per model
     use: [chat, agents]       # chat | agents | codex
+    efforts: [low, medium, high]
   - id: litellm/anthropic/claude-opus-5-5
     label: Claude Opus 5.5
     provider: anthropic
     context_window: 128000
     use: [chat, agents]
+    efforts: [low, medium, high]
   - id: litellm/anthropic/claude-sonnet-5-5
     label: Claude Sonnet 5.5
     provider: anthropic
     context_window: 128000
     use: [chat, agents]
+    efforts: [low, medium, high]
   - id: litellm/anthropic/claude-haiku-5-5
     label: Claude Haiku 5.5
     provider: anthropic
     context_window: 128000
     use: [chat, agents]
+    efforts: [none, low, medium, high]
   - id: gpt-6.2-astra         # OpenAI models use plain ids
     label: GPT-6.2 Astra
     provider: openai
     context_window: 128000
     use: [chat, agents, codex]
+    efforts: [low, medium, high]
   - id: gpt-6.2-sol
     label: GPT-6.2 Sol
     provider: openai
     context_window: 128000
     use: [chat, agents, codex]
+    efforts: [low, medium, high]
   - id: gpt-6-luna
     label: GPT-6 Luna
     provider: openai
     context_window: 128000
     use: [chat, agents, codex]
+    efforts: [none, low, medium, high]
   - id: litellm/gemini/gemini-3.8-flash
     label: Gemini 3.8 Flash
     provider: gemini
     context_window: 128000
     use: [chat, agents]
+    efforts: [low, medium, high]
   - id: litellm/gemini/gemini-3.5-flash-lite
     label: Gemini 3.5 Flash-Lite
     provider: gemini
     context_window: 128000
     use: [chat, agents]
+    efforts: [low, medium, high]
   - id: litellm/gemini/gemini-4-hydrogen
     label: Gemini 4 Hydrogen
     provider: gemini
     context_window: 128000
     use: [chat, agents]
+    efforts: [low, medium, high]
 chat:
   default_model: gpt-6-luna
   timeout_seconds: 180

@@ -33,6 +33,7 @@ export interface CatalogModel {
     label: string;
     provider: "openai" | "anthropic" | "gemini" | string;
     available: boolean;
+    efforts: string[];
 }
 
 export async function fetchClientConfig(options: { signal?: AbortSignal } = {}): Promise<ClientConfig> {

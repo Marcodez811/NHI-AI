@@ -18,6 +18,7 @@ class ModelOption(BaseModel):
     label: str
     provider: str
     available: bool
+    efforts: list[str]
 
 
 class ChatLimits(BaseModel):
@@ -36,7 +37,7 @@ class ClientConfig(BaseModel):
 @router.get("/models", response_model=list[ModelOption])
 async def list_catalog_models(use: Literal["chat", "agents", "codex"] = "chat") -> list[ModelOption]:
     return [
-        ModelOption(id=m.id, label=m.label, provider=m.provider, available=m.available)
+        ModelOption(id=m.id, label=m.label, provider=m.provider, available=m.available, efforts=list(m.efforts))
         for m in chat_models.list_models(use=use)
     ]
 

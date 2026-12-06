@@ -19,6 +19,7 @@ class ChatModel:
     provider: str
     available: bool
     context_window: int
+    efforts: tuple[str, ...] = ("low", "medium", "high")
 
 
 def _is_available(provider: str, app_settings: Settings) -> bool:
@@ -37,6 +38,7 @@ def _entry_to_model(entry, app_settings: Settings) -> ChatModel:
         provider=entry.provider,
         available=_is_available(entry.provider, app_settings),
         context_window=entry.context_window,
+        efforts=tuple(str(e) for e in entry.efforts),
     )
 
 

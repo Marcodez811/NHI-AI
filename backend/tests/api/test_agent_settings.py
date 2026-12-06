@@ -181,3 +181,33 @@ def test_unknown_workflow_returns_404(session):
     with pytest.raises(HTTPException) as unknown:
         get_agent_settings("unknown-workflow", session)
     assert unknown.value.status_code == 404
+
+
+def _put(session, runner, model, effort):
+    return put_agent_settings(
+        "slides",
+        "planner",
+        StoredSettings(runner=runner, model=model, reasoning_effort=effort, planner_enabled=None),
+        session,
+    )
+
+
+def test_effort_must_be_supported_by_catalog_model(session, monkeypatch):
+    monkeypatch.setattr(settings, "anthropic_api_key", SecretStr("k"))
+    with pytest.raises(HTTPException) as err:
+        _put(session, "agents", "litellm/anthropic/claude-opus-5-5", "none")
+    assert err.value.status_code == 422
+    assert "推理程度" in err.value.detail
+    _put(session, "agents", "litellm/anthropic/claude-opus-5-5", "high")
+
+
+def test_none_effort_is_allowed_for_luna(session):
+    response = _put(session, "codex", "gpt-6-luna", "none")
+    assert response["stages"]["planner"]["stored"]["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("effort", ["xhigh", "max"])
+def test_xhigh_and_max_are_rejected_for_new_saves(session, effort):
+    with pytest.raises(HTTPException) as err:
+        _put(session, "codex", "gpt-6-luna", effort)
+    assert err.value.status_code == 422

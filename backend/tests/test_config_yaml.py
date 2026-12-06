@@ -118,7 +118,9 @@ def client(monkeypatch):
 def test_models_endpoint_filters_by_use(client):
     codex = client.get("/models", params={"use": "codex"}).json()
     assert [m["id"] for m in codex] == ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]
-    assert set(codex[0]) == {"id", "label", "provider", "available"}
+    assert set(codex[0]) == {"id", "label", "provider", "available", "efforts"}
+    assert codex[0]["efforts"] == ["low", "medium", "high"]
+    assert codex[2]["efforts"] == ["none", "low", "medium", "high"]
     agents = client.get("/models", params={"use": "agents"}).json()
     assert len(agents) == 10
     assert client.get("/models", params={"use": "bogus"}).status_code == 422
