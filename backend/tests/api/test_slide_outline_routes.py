@@ -111,7 +111,7 @@ class _FakePlanner:
         self.revised = revised
         self.calls: list = []
 
-    async def continue_conversation(self, *, job_id, message, latest, outline_repository) -> AsyncGenerator[str, None]:
+    async def continue_conversation(self, *, job_id, message, latest, outline_repository, brief=None) -> AsyncGenerator[str, None]:
         self.calls.append((job_id, message, latest.revision))
         yield 'data: {"type":"status","phase":"planning"}\n\n'
         revision = await outline_repository.create_next_revision(job_id, self.revised, session_id=latest.session_id)

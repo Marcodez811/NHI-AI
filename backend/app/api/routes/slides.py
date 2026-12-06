@@ -43,6 +43,7 @@ from app.services.slides.outline_repository import (
     StaleOutlineRevisionError,
 )
 from app.services.slides.approval_outbox import dispatch_approval_outbox
+from app.services.slides.adapter import SlidesBrief
 from app.services.slides.planner import PlannerConversationService
 from app.services.slides.repository import InMemorySlideJobRepository, SlideJobRepository
 from app.services.slides.source_manifest import duplicate_display_names, duplicate_display_names_message
@@ -578,12 +579,14 @@ async def send_slide_job_outline_message(
     so the frontend parses both endpoints' events identically.
     """
 
+    brief: SlidesBrief | None = None
     if slide_repository is not None:
         durable = await slide_repository.get(job_id)
         if durable is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slide job was not found.")
         if durable.status != JobStatus.AWAITING_INPUT.value:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Outline is not awaiting approval.")
+        brief = SlidesBrief(title=durable.title, slides_count=durable.slides_count, guidance=durable.guidance)
 
     latest = await outline_repository.get_latest(job_id)
     if latest is None:
@@ -598,6 +601,7 @@ async def send_slide_job_outline_message(
                 message=request.message,
                 latest=latest,
                 outline_repository=outline_repository,
+                brief=brief,
             ),
             heartbeat_seconds=settings.chat_stream_heartbeat_seconds,
             timeout_seconds=app_settings.value("chat.timeout_seconds"),

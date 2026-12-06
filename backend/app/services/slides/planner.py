@@ -29,7 +29,13 @@ from app.services.agentic.contracts import AgentExecutionRequest, AgentReasoning
 from app.services.agentic.model_settings import load_snapshot
 from app.services.agentic.runner import CodexAgentRunner, CodexRunner, WorkflowExecutionError, safe_error
 from app.services.agentic.sdk_runner import AgentsSdkRunner
-from app.services.slides.adapter import slides_adapter
+from app.services.slides.adapter import (
+    SlidesBrief,
+    planner_brief_section,
+    planner_outline_rules,
+    planner_source_rules,
+    slides_adapter,
+)
 from app.services.slides.evidence import EvidenceError, build_planner_evidence_block, validate_outline_evidence_references
 from app.services.slides.outline_repository import (
     OutlineAlreadyApprovedError,
@@ -43,14 +49,18 @@ def _sse(event_type: str, payload: dict[str, object]) -> str:
     return f"data: {json.dumps({'type': event_type, **payload}, ensure_ascii=False)}\n\n"
 
 
-def _conversation_prompt(latest: SlideOutlineRevision, message: str, *, runner_name: str) -> str:
+def _conversation_prompt(
+    latest: SlideOutlineRevision,
+    message: str,
+    *,
+    runner_name: str,
+    brief: SlidesBrief | None = None,
+) -> str:
     """Return the human-turn instructions, worded for how evidence reaches the model.
 
     Mirrors ``SlidesWorkflowAdapter.build_planning_prompt``'s ``runner_name`` split
-    (app/services/slides/adapter.py): the "codex" text is unchanged and still describes
-    a mounted, read-only ``work/evidence.json``; the "agents" text instead points at the
-    inlined ``<evidence>`` block this turn's request carries, since that stage has no
-    file or shell access at all.
+    (app/services/slides/adapter.py) and repeats the brief and the shared outline
+    rules, so a follow-up turn is held to the same contract as the first outline.
     """
 
     if runner_name == "agents":
@@ -66,12 +76,22 @@ def _conversation_prompt(latest: SlideOutlineRevision, message: str, *, runner_n
             "other workspace path) and return one revised, complete outline that "
             "addresses the human's message."
         )
+    brief_block = ""
+    if brief is not None:
+        brief_block = (
+            f"{planner_brief_section(brief.title, brief.slides_count, brief.guidance)}\n\n"
+            "If the human's message explicitly changes something in this brief (for example the "
+            "length or focus), follow the human; otherwise keep to the brief.\n\n"
+        )
     return (
         "Continue the outline-planning conversation for this presentation. The "
         "previously proposed outline is given below as JSON; a human has replied "
         f"with a follow-up instruction. {evidence_access} Ground every node in "
         "`evidence_refs` ids copied verbatim from that store -- an id it does not "
         "contain will be rejected before this reaches the human again.\n\n"
+        f"{planner_source_rules(runner_name)}\n\n"
+        f"{brief_block}"
+        f"{planner_outline_rules(brief.slides_count if brief else None, runner_name)}\n\n"
         f"## Previous outline (revision {latest.revision})\n"
         f"{json.dumps(latest.outline, ensure_ascii=False)}\n\n"
         f"## Human message\n{message}\n"
@@ -138,6 +158,7 @@ class PlannerConversationService:
         message: str,
         latest: SlideOutlineRevision,
         outline_repository: SlideOutlineRepository,
+        brief: SlidesBrief | None = None,
     ) -> AsyncGenerator[str, None]:
         """Yield SSE frames for one planner turn and persist the resulting revision.
 
@@ -154,7 +175,7 @@ class PlannerConversationService:
         runner_name = planner.runner if planner else slides_adapter.planner_runner
         model = planner.model if planner else slides_adapter.planner_model
         effort = planner.reasoning_effort if planner else slides_adapter.planner_reasoning_effort
-        instructions = _conversation_prompt(latest, message, runner_name=runner_name)
+        instructions = _conversation_prompt(latest, message, runner_name=runner_name, brief=brief)
         if runner_name == "agents":
             # Same "no grants -> no sandbox" shape as the worker's first-revision
             # activation (_execute_planning, app/services/agentic/service.py): the
@@ -183,6 +204,9 @@ class PlannerConversationService:
                 output_type=SlideOutline,
             )
         else:
+            # The source rules point at work/sources.json; grant it when present (grants are strict).
+            sources_path = workspace / "work" / "sources.json"
+            read_only_paths = (evidence_path, sources_path) if sources_path.is_file() else (evidence_path,)
             request = AgentExecutionRequest(
                 run_id=f"{job_id}-outline-{latest.revision + 1}",
                 node_id="planning",
@@ -192,7 +216,7 @@ class PlannerConversationService:
                 workspace=workspace,
                 prompt=instructions,
                 output_type=SlideOutline,
-                read_only_paths=(evidence_path,),
+                read_only_paths=read_only_paths,
                 restrict_workspace=True,
             )
         try:

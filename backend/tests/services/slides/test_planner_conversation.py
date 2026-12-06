@@ -104,6 +104,63 @@ async def test_conversation_request_keeps_planner_model_and_evidence_grant_on_co
 
 
 @pytest.mark.asyncio
+async def test_codex_follow_up_grants_sources_json_and_repeats_brief_and_rules(tmp_path, monkeypatch) -> None:
+    from app.models.slides import MAX_OUTLINE_NODES
+    from app.services.slides.adapter import SlidesBrief
+
+    monkeypatch.setattr(settings, "agent_planner_runner", "codex")
+    fake_runner = RecordingRunner()
+    service = PlannerConversationService(runner=fake_runner, jobs_root=tmp_path)
+    job_id = uuid4()
+    workspace = tmp_path / str(job_id)
+    _freeze_workspace_evidence(workspace)
+    latest = SlideOutlineRevision(job_id=job_id, revision=1, outline={}, session_id=str(job_id))
+
+    [
+        frame
+        async for frame in service.continue_conversation(
+            job_id=job_id,
+            message="Change the emphasis",
+            latest=latest,
+            outline_repository=InMemorySlideOutlineRepository(),
+            brief=SlidesBrief(title="Q3", slides_count=8, guidance="focus on cost"),
+        )
+    ]
+
+    request = fake_runner.request
+    assert request.read_only_paths == (workspace / "work" / "evidence.json", workspace / "work" / "sources.json")
+    prompt = request.prompt
+    assert "- Title: Q3" in prompt
+    assert "Target length: 8 content slides" in prompt
+    assert "focus on cost" in prompt
+    assert "繁體中文" in prompt
+    assert "They belong only in `evidence_refs`" in prompt
+    assert f"at most {MAX_OUTLINE_NODES} sections" in prompt
+    assert "Do not add a references node" in prompt
+    assert "follow the human" in prompt
+
+
+@pytest.mark.asyncio
+async def test_follow_up_without_brief_omits_brief_but_keeps_rules(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "agent_planner_runner", "codex")
+    fake_runner = RecordingRunner()
+    service = PlannerConversationService(runner=fake_runner, jobs_root=tmp_path)
+    job_id = uuid4()
+    latest = SlideOutlineRevision(job_id=job_id, revision=1, outline={}, session_id=str(job_id))
+
+    [
+        frame
+        async for frame in service.continue_conversation(
+            job_id=job_id, message="x", latest=latest, outline_repository=InMemorySlideOutlineRepository()
+        )
+    ]
+
+    assert "## Brief" not in fake_runner.request.prompt
+    assert "繁體中文" in fake_runner.request.prompt
+    assert fake_runner.request.read_only_paths == (tmp_path / str(job_id) / "work" / "evidence.json",)
+
+
+@pytest.mark.asyncio
 async def test_conversation_request_carries_no_grants_and_inlines_evidence_on_agents(tmp_path, monkeypatch) -> None:
     """The agents path must carry no path grants and send the compact evidence block."""
 

@@ -231,13 +231,11 @@ def test_planner_keeps_references_slide_outside_content_outline() -> None:
     assert "final references slide is deck furniture" in prompt
 
 
-def test_build_planning_prompt_default_is_unchanged_and_the_agents_path_differs() -> None:
-    """Stage 5 architecture decision: the codex planner prompt must not change.
-
-    The default (and explicit ``runner_name="codex"``) rendering must stay
-    byte-identical to before this work -- it still points at a mounted,
-    read-only ``work/evidence.json``. Only ``runner_name="agents"`` describes
-    evidence arriving inlined, since that stage has no file or shell access.
+def test_build_planning_prompt_default_is_codex_and_the_agents_path_differs() -> None:
+    """The default rendering equals explicit ``runner_name="codex"`` (a mounted, read-only
+    ``work/evidence.json``); ``runner_name="agents"`` describes evidence arriving inlined,
+    since that stage has no file or shell access. Both share the outline rules (language,
+    id hygiene, section cap), so the codex prompt is no longer identical to pre-Stage-5.
     """
 
     from app.models.slides import SlidesTaskPayload as Payload
@@ -259,7 +257,12 @@ def test_build_planning_prompt_default_is_unchanged_and_the_agents_path_differs(
     assert "no file or shell access" in agents_prompt
     # Ids are handed to the planner for evidence_refs; the user-visible outline
     # fields must never carry them (no abstraction leakage into what users read).
-    assert "They belong only in `evidence_refs`" in agents_prompt
+    from app.models.slides import MAX_OUTLINE_NODES
+
+    for prompt in (default_prompt, agents_prompt):
+        assert "繁體中文" in prompt
+        assert "They belong only in `evidence_refs`" in prompt
+        assert f"at most {MAX_OUTLINE_NODES} sections" in prompt
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from loguru import logger
 
 from app.config import settings
 from app.services import app_settings
-from app.models.slides import JobStatus, SlideOutline, SlidesTaskPayload, SlidesTaskResult
+from app.models.slides import MAX_OUTLINE_NODES, JobStatus, SlideOutline, SlidesTaskPayload, SlidesTaskResult
 from app.services.agentic.contracts import (
     AgentExecutionResult,
     AgentReasoningEffort,
@@ -110,6 +111,75 @@ def _validation_finding_origin(finding: Any, payload: dict[str, Any]) -> str:
             diagnostic_codes=("validation_origin_invalid",),
         )
     return origin
+
+
+
+@dataclass(frozen=True)
+class SlidesBrief:
+    """The user's original request, repeated on every planner turn."""
+
+    title: str
+    slides_count: int
+    guidance: str
+
+
+def planner_brief_section(title: str, slides_count: int, guidance: str) -> str:
+    """Render the "## Brief" block shared by the first outline and follow-up turns."""
+
+    return f"""## Brief
+- Title: {title}
+- Target length: {slides_count} content slides. `SlideOutline.total_slides` and the
+  sum of `approx_slides` describe only those content slides; the author adds a final
+  `參考資料` slide outside the outline.
+- Additional guidance: {guidance}"""
+
+
+def planner_source_rules(runner_name: str) -> str:
+    """Return the runner-specific rule for naming knowledge-base sources."""
+
+    if runner_name == "agents":
+        return (
+            "Each evidence entry already carries its `source` as the knowledge-base name to "
+            "use verbatim in a `key_point`; never invent, translate, or alter a source name, "
+            "and never reference `work/sources.json` or `work/evidence.json` -- neither is "
+            "available to you here."
+        )
+    return (
+        "`work/sources.json` is the authoritative mapping from staged evidence filenames to the\n"
+        "knowledge-base names users recognize. Whenever a `key_point` names a source, use only its\n"
+        "`display_name` from that file; never expose a staged filename, collision suffix, hash, or\n"
+        "derived document title."
+    )
+
+
+def planner_outline_rules(slides_count: int | None, runner_name: str = "codex") -> str:
+    """Return the outline rules shared by both runners and both planner prompts."""
+
+    evidence_refs_note = (
+        "ids copied verbatim from the `<evidence>` block"
+        if runner_name == "agents"
+        else "ids copied verbatim from `work/evidence.json` blocks"
+    )
+    target = f"the requested {slides_count} content slides" if slides_count is not None else "the brief's target"
+    return f"""## Outline rules
+- Language: write every user-visible field (`title`, `narrative`, `heading`, `intent`,
+  `key_points`) in Traditional Chinese as used in Taiwan (繁體中文), whatever language the
+  evidence is in. Knowledge-base source names stay verbatim.
+- Organize the presentation into sections, not per-slide breakdowns: each node needs a
+  `heading`, an `intent` describing what it must accomplish, 2-5 evidence-grounded
+  `key_points`, and `evidence_refs` -- {evidence_refs_note}.
+  An id that does not exist in that store will be rejected before a human ever reviews this
+  outline.
+- Use at most {MAX_OUTLINE_NODES} sections.
+- Set `emphasis` (light/normal/deep) to reflect how much author attention each section
+  deserves relative to the others, and `approx_slides` as a realistic hint whose sum lands
+  near {target}.
+- Do not add a references node; the final references slide is deck furniture.
+- Resolve conflicting evidence explicitly rather than presenting both sides unreconciled.
+- Evidence `id` values are internal identifiers. They belong only in `evidence_refs`: never
+  write an id, or any hash-like string, in `title`, `narrative`, `heading`, `intent`, or
+  `key_points` -- those fields are shown to the user, who knows the source documents only by
+  their knowledge-base names."""
 
 
 class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskResult]):
@@ -437,49 +507,24 @@ the frozen `work/evidence.json` store after this activation.
                 "evidence given to you in the `<evidence>` block of this message -- this stage "
                 "has no file or shell access, so that block is the only evidence you can see. Do "
                 "not draft slide content or invent facts outside it -- return only the structured "
-                "outline.\n\n"
-                "Each evidence entry already carries its `source` as the knowledge-base name to "
-                "use verbatim in a `key_point`; never invent, translate, or alter a source name, "
-                "and never reference `work/sources.json` or `work/evidence.json` -- neither is "
-                "available to you here.\n\n"
-                "Evidence `id` values are internal identifiers. They belong only in "
-                "`evidence_refs`: never write an id, or any hash-like string, in `title`, "
-                "`narrative`, `heading`, `intent`, or `key_points` -- those fields are shown to the "
-                "user, who knows the source documents only by their knowledge-base names."
+                "outline."
             )
-            evidence_refs_note = "ids copied verbatim from the `<evidence>` block above"
         else:
             evidence_access = (
                 "Propose a structured outline for a presentation grounded entirely in the frozen\n"
                 "EvidenceStore at `work/evidence.json` (already mounted read-only; you cannot write to it\n"
                 "or to any other workspace path from this stage). Do not draft slide content or write any\n"
-                "file -- return only the structured outline.\n\n"
-                "`work/sources.json` is the authoritative mapping from staged evidence filenames to the\n"
-                "knowledge-base names users recognize. Whenever a `key_point` names a source, use only its\n"
-                "`display_name` from that file; never expose a staged filename, collision suffix, hash, or\n"
-                "derived document title."
+                "file -- return only the structured outline."
             )
-            evidence_refs_note = "ids copied verbatim from `work/evidence.json` blocks"
         return f"""# Planning stage
 
 {evidence_access}
 
-## Brief
-- Title: {value.title}
-- Target length: {value.slides_count} content slides. `SlideOutline.total_slides` and the
-  sum of `approx_slides` describe only those content slides; the author adds a final
-  `參考資料` slide outside the outline.
-- Additional guidance: {value.guidance}
+{planner_source_rules(runner_name)}
 
-Organize the presentation into sections, not per-slide breakdowns: each node needs a
-`heading`, an `intent` describing what it must accomplish, 2-5 evidence-grounded
-`key_points`, and `evidence_refs` -- {evidence_refs_note}.
-An id that does not exist in that store will be rejected before a human ever reviews this
-outline. Set `emphasis` (light/normal/deep) to reflect how much author attention each
-section deserves relative to the others, and `approx_slides` as a realistic hint whose sum
-lands near the requested {value.slides_count} content slides. Do not add a references node;
-the final references slide is deck furniture. Resolve conflicting evidence explicitly
-rather than presenting both sides unreconciled.
+{planner_brief_section(value.title, value.slides_count, value.guidance)}
+
+{planner_outline_rules(value.slides_count, runner_name)}
 """
 
     async def build_planning_evidence_block(self, value: SlidesTaskPayload, workspace: Path) -> str:
