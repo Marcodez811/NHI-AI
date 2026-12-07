@@ -1,7 +1,7 @@
 "use client";
 
 import { PageContainer, PageHeader } from "@/components/app-shell/page-layout";
-import { ChevronRight, ClipboardList, Landmark, Newspaper, Presentation } from "lucide-react";
+import { ChevronRight, ClipboardList, FileStack, Landmark, MessagesSquare, Mic, Newspaper, Presentation } from "lucide-react";
 import Link from "next/link";
 
 const workflows = [
@@ -30,6 +30,24 @@ const workflows = [
         label: "政策摘要",
         description: "將多份文件整理成結構化摘要",
         icon: ClipboardList,
+        available: false,
+    },
+    {
+        label: "致詞稿生成",
+        description: "依活動性質與來源文件撰寫致詞稿",
+        icon: Mic,
+        available: false,
+    },
+    {
+        label: "活動擬答",
+        description: "針對活動中可能的提問預擬回答",
+        icon: MessagesSquare,
+        available: false,
+    },
+    {
+        label: "備餐資料產製",
+        description: "整理來源文件並產出備餐資料",
+        icon: FileStack,
         available: false,
     },
 ] as const;
