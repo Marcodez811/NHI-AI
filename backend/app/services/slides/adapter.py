@@ -1112,8 +1112,20 @@ the frozen `work/evidence.json` store after this activation.
             logger.exception("Could not record the slide deck artifact", job_id=value.job_id)
 
     async def cleanup(self, value: SlidesTaskPayload, workspace: Path, *, success: bool) -> None:
-        if success or not app_settings.value("agents.limits.keep_workspace_on_failure"):
-            await asyncio.to_thread(cleanup_job, workspace)
+        if app_settings.value("agents.limits.keep_workspace_on_failure") and (
+            not success or self._published_with_open_issues(workspace)
+        ):
+            # A deck delivered with open findings, a restored candidate or an
+            # incomplete review is a partial failure: keep the attempts, ledger
+            # and validator feedback for debugging, exactly like a failed job.
+            return
+        await asyncio.to_thread(cleanup_job, workspace)
+
+    @staticmethod
+    def _published_with_open_issues(workspace: Path) -> bool:
+        quality = slide_ledger.read_quality(workspace) or {}
+        status = quality.get("review_status")
+        return status is not None and status != "passed"
 
     @staticmethod
     def _download_filename(title: str) -> str:

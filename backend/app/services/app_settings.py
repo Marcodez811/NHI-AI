@@ -92,7 +92,7 @@ REGISTRY: tuple[SettingDef, ...] = (
     _d("agents.limits.awaiting_outline_ttl_seconds", "int", "dev", "agents", "大綱等待期限", "等待大綱核准的任務超過此時間即過期並回收工作區。", min=60, max=31_536_000, unit_zh=_SEC),
     _d("agents.limits.awaiting_outline_sweep_interval_seconds", "int", "dev", "agents", "大綱過期掃描間隔", "排程器多久檢查一次過期的大綱。", min=10, max=86_400, unit_zh=_SEC, restart_required=True),
     _d("agents.limits.event_retention_seconds", "int", "dev", "agents", "事件保留時間", "Agent 診斷事件在 Redis 中的保留時間。", min=1, max=2_592_000, unit_zh=_SEC, restart_required=True),
-    _d("agents.limits.keep_workspace_on_failure", "bool", "dev", "agents", "失敗時保留工作區", "任務失敗後保留工作區以便除錯。"),
+    _d("agents.limits.keep_workspace_on_failure", "bool", "dev", "agents", "失敗時保留工作區", "任務失敗，或簡報帶著未解決的審查意見交付時，保留工作區以便除錯。"),
     _d("agents.limits.require_process_isolation", "bool", "dev", "agents", "要求程序隔離", "必須在隔離沙箱中執行 Agent。"),
     _d("skills.legislative_qa.max_review_rounds", "int", "dev", "skills", "立院QA 檢核修訂輪數", "AI 撰寫後，檢核並修訂的最多輪數；0 表示只檢核不修訂。", min=0, max=5),
     _d("uploads.max_upload_bytes", "int", "dev", "uploads", "知識庫文件大小上限", "單一知識庫文件的大小上限。", min=1024, max=10 * 1024**3, unit_zh=_BYTES),

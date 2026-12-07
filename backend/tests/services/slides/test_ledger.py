@@ -503,3 +503,31 @@ def test_round_two_grants_rebuild_every_slide_in_the_real_sandbox(tmp_path):
     assert len(slides) == 3  # both content slides plus the references slide
     declared = json.loads((workspace / "work" / "slide_citations.json").read_text())
     assert sorted(declared["slides"]) == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("review_status", "success", "keep_setting", "kept"),
+    [
+        ("open_findings", True, True, True),
+        ("review_incomplete", True, True, True),
+        ("passed", True, True, False),
+        (None, True, True, False),  # no quality file: a normal successful job
+        ("open_findings", True, False, False),  # the dev setting is off
+        (None, False, True, True),  # failed job, as before
+    ],
+)
+def test_cleanup_keeps_workspaces_of_decks_published_with_open_issues(
+    workspace, monkeypatch, review_status, success, keep_setting, kept
+):
+    removed: list[Path] = []
+    monkeypatch.setattr("app.services.slides.adapter.cleanup_job", lambda path: removed.append(path))
+    monkeypatch.setattr(
+        "app.services.slides.adapter.app_settings.value",
+        lambda key: keep_setting if key == "agents.limits.keep_workspace_on_failure" else None,
+    )
+    if review_status is not None:
+        ledger.write_quality(workspace, {"review_status": review_status})
+
+    asyncio.run(SlidesWorkflowAdapter().cleanup(SimpleNamespace(), workspace, success=success))
+
+    assert (removed == []) is kept
