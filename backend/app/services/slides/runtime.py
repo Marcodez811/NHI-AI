@@ -143,12 +143,31 @@ with `ElementTree` or any tool that invents its own namespace prefixes, and neve
 backend runs deterministic package cleanup after every attempt, so you never need to touch
 package internals yourself.
 
-Build the deck by writing a single PptxGenJS script that generates it, and keep that
-complete script at `work/author_src/build.js` (plus any helper data files it needs, in the
-same directory) so it persists across correction attempts. Keep the literal
-`{{{{CITATION}}}}`/`{{{{REFERENCES}}}}` placeholder text in `build.js` itself -- never the
-rendered citations -- and always produce `output/presentation.pptx` by running that script,
-never by hand-editing the PPTX.
+Build the deck with PptxGenJS using this per-slide file layout, which persists across
+correction attempts (later rounds may edit only the slides under correction):
+
+```
+work/author_src/build.js          # orchestrator: loads lib/, requires slides in order,
+                                  # appends the final 參考資料 slide, writes output/presentation.pptx
+                                  # and work/slide_citations.json, then calls lib/preview.js
+work/author_src/lib/theme.js      # colours, fonts, layout constants
+work/author_src/lib/helpers.js    # shared helpers (text, header, footer, charts, references slide)
+work/author_src/lib/preview.js    # author preview rendering (renderAuthorPreview)
+work/author_src/slides/slide-01.js ... slide-NN.js
+```
+
+There is exactly one module per content slide, named `slide-NN.js` with at least two-digit
+zero padding (`slide-01.js`, `slide-02.js`, ..., `slide-10.js`), numbered from 01 in deck
+order. Each is `module.exports = function build(pptx, ctx) {{ ... }}`, adds its own slide,
+and also sets `module.exports.citations = ["<evidence block id>", ...]` with the evidence
+block IDs that slide relies on. `build.js` requires the modules in order and writes
+`work/slide_citations.json` from those `citations` arrays; it also produces the final
+`參考資料` slide itself through `lib/helpers.js`, so there is no module for it. A slide
+module must never depend on another slide module, and never change shared state in `lib/`.
+Keep the literal `{{{{CITATION}}}}`/`{{{{REFERENCES}}}}` placeholder text in the sources --
+never the rendered citations -- and always produce `output/presentation.pptx` by running
+`node work/author_src/build.js`, never by hand-editing the PPTX. A runnable example is
+in `.agents/skills/pptx-nhi-tw/examples/per-slide-build/`.
 
 If template/ contains a PPTX, use it as the visual basis.
 Assume network access and package installation are unavailable.
@@ -157,7 +176,7 @@ Render and inspect every slide, revising layout or visual issues in the candidat
 The backend validator owns deterministic content checks and the deck snapshot. Required
 author artifacts:
 - output/presentation.pptx
-- work/author_src/build.js
+- work/author_src/build.js, work/author_src/lib/*.js and work/author_src/slides/slide-NN.js (one per content slide)
 - work/slide_citations.json
 - work/rendered/preview/*.png for the author's visual inspection only
 

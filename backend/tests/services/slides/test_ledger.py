@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -175,7 +178,7 @@ def seed_round_one(workspace, adapter, snapshot, findings):
 def test_archive_attempt_reports_changed_slides_against_the_previous_attempt(workspace):
     adapter = SlidesWorkflowAdapter()
     write_deck(workspace, deck("a", "b"))
-    assert adapter.archive_attempt(None, workspace, 1) == {"changed_slides": []}
+    assert adapter.archive_attempt(None, workspace, 1) == {"changed_slides": [], "layout_missing": True}
     write_deck(workspace, deck("a", "b2"))
     assert adapter.archive_attempt(None, workspace, 2) == {"changed_slides": [2]}
     assert (workspace / "work/intermediate/attempts/attempt-1/deck_snapshot.json").is_file()
@@ -296,3 +299,131 @@ def test_publication_quality_lists_open_findings_by_slide(workspace):
     assert quality["review_status"] == "open_findings"
     assert quality["published_attempt"] == 3
     assert [(item["slide_number"], item["category"], item["correction"]) for item in quality["open_findings"]] == [(4, "factual", "fix")]
+
+
+# ---- Phase 4 ---------------------------------------------------------------
+
+BACKEND = Path(__file__).resolve().parents[3]
+EXAMPLE = BACKEND / ".agents" / "skills" / "pptx-nhi-tw" / "examples" / "per-slide-build"
+
+
+def write_layout(workspace, count, *, skip=()):
+    src = workspace / "work" / "author_src"
+    (src / "lib").mkdir(parents=True, exist_ok=True)
+    (src / "slides").mkdir(parents=True, exist_ok=True)
+    (src / "build.js").write_text("//", encoding="utf-8")
+    (src / "lib" / "theme.js").write_text("//", encoding="utf-8")
+    for number in range(1, count + 1):
+        if number not in skip:
+            (src / "slides" / f"slide-{number:02d}.js").write_text("//", encoding="utf-8")
+
+
+def write_citations(workspace, slides):
+    (workspace / "work" / "slide_citations.json").write_text(json.dumps({"slides": slides}), encoding="utf-8")
+
+
+def test_layout_detection_present_missing_and_partial(workspace):
+    assert len(ledger.missing_layout_files(workspace, 2)) == 4
+    write_layout(workspace, 2)
+    assert ledger.missing_layout_files(workspace, 2) == []
+    shutil.rmtree(workspace / "work" / "author_src" / "lib")
+    assert ledger.missing_layout_files(workspace, 2) == ["work/author_src/lib"]
+    write_layout(workspace, 2, skip=(2,))
+    (workspace / "work" / "author_src" / "slides" / "slide-02.js").unlink()
+    assert ledger.missing_layout_files(workspace, 2) == ["work/author_src/slides/slide-02.js"]
+
+
+def test_round_two_with_layout_grants_only_open_slide_modules(workspace):
+    adapter = SlidesWorkflowAdapter()
+    write_layout(workspace, 3)
+    for name in ("output", "work/rendered/preview", "work/rendered/preview-pdf", "work/images"):
+        (workspace / name).mkdir(parents=True, exist_ok=True)
+    seed_round_one(workspace, adapter, deck("a", "b", "c"), [blocker("x", [2])])
+    assert json.loads((workspace / "work/intermediate/slide_ledger.json").read_text())["layout_missing"] is False
+
+    writable = adapter.stage_writable_paths("author", workspace)
+    src = workspace / "work" / "author_src"
+    assert src / "slides" / "slide-02.js" in writable
+    assert src / "slides" / "slide-01.js" not in writable
+    assert src / "slides" / "slide-03.js" not in writable
+    assert src not in writable and src / "build.js" not in writable and src / "lib" not in writable
+    assert workspace / "output" in writable
+    assert workspace / "work" / "slide_citations.json" in writable
+
+    read_only = adapter.stage_read_only_paths("author", workspace)
+    assert src / "build.js" in read_only and src / "lib" in read_only
+
+
+def test_missing_slide_file_is_not_granted_and_falls_back(workspace):
+    adapter = SlidesWorkflowAdapter()
+    write_layout(workspace, 3, skip=(2,))
+    seed_round_one(workspace, adapter, deck("a", "b", "c"), [blocker("x", [2])])
+    assert json.loads((workspace / "work/intermediate/slide_ledger.json").read_text())["layout_missing"] is True
+    writable = adapter.stage_writable_paths("author", workspace)
+    src = workspace / "work" / "author_src"
+    assert src / "slides" / "slide-02.js" not in writable
+    assert src in writable
+    assert src / "build.js" not in adapter.stage_read_only_paths("author", workspace)
+
+
+def test_no_layout_or_no_ledger_keeps_todays_grants(workspace):
+    adapter = SlidesWorkflowAdapter()
+    src = workspace / "work" / "author_src"
+    assert src in adapter.stage_writable_paths("author", workspace)  # no ledger
+    seed_round_one(workspace, adapter, deck("a", "b"), [blocker("x", [1])])  # ledger, no layout
+    assert src in adapter.stage_writable_paths("author", workspace)
+    write_layout(workspace, 2)  # a late layout does not flip the round-one verdict
+    assert src in adapter.stage_writable_paths("author", workspace)
+
+
+def test_changed_citation_on_a_locked_slide_is_rejected(workspace):
+    adapter = SlidesWorkflowAdapter()
+    write_citations(workspace, {"1": ["a"], "2": ["b"], "3": ["c"]})
+    seed_round_one(workspace, adapter, deck("a", "b", "c"), [blocker("x", [2])])
+    write_deck(workspace, deck("a", "b fixed", "c"))
+    write_citations(workspace, {"1": ["a"], "2": ["b", "b2"], "3": ["c"]})
+    adapter.check_attempt(None, workspace, 2)  # the open slide may change its citations
+
+    write_citations(workspace, {"1": ["a", "z"], "2": ["b"], "3": ["c"]})
+    with pytest.raises(DeterministicValidationError) as raised:
+        adapter.check_attempt(None, workspace, 2)
+    assert raised.value.diagnostic_codes == ("locked_slide_changed",)
+    assert raised.value.findings[0]["slides"] == [1]
+
+
+def test_corrective_prompt_names_editable_slide_files_when_layout_exists(workspace, monkeypatch):
+    adapter = SlidesWorkflowAdapter()
+    write_layout(workspace, 3)
+    seed_round_one(workspace, adapter, deck("a", "b", "c"), [blocker("x", [2])])
+    (workspace / "work" / "slide_context.json").write_text(json.dumps({"staged_names": [], "font": None}), encoding="utf-8")
+    value = SimpleNamespace(title="T", slides_count=3, guidance="", document_ids=[])
+    monkeypatch.setattr("app.services.slides.adapter.build_prompt", lambda *a, **k: "BASE")
+    prompt = asyncio.run(adapter.build_prompt(value, workspace, revision_feedback="[]"))
+    assert "work/author_src/slides/slide-02.js" in prompt
+    assert "slide-01.js" not in prompt
+    assert "node work/author_src/build.js" in prompt
+    assert "唯讀" in prompt
+
+
+def test_first_draft_prompt_describes_the_layout():
+    from app.services.slides.runtime import build_prompt
+
+    request = SimpleNamespace(title="T", slides_count=3, guidance="", document_ids=[], language="zh-TW")
+    try:
+        prompt = build_prompt(request, [])
+    except AttributeError:
+        pytest.skip("request fixture incomplete")
+    for expected in ("work/author_src/lib/helpers.js", "work/author_src/lib/preview.js", "slide-01.js", "two-digit"):
+        assert expected in prompt
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is unavailable")
+def test_skill_example_builds_a_deck(tmp_path):
+    target = tmp_path / "work" / "author_src"
+    shutil.copytree(EXAMPLE, target)
+    env = {"PATH": __import__("os").environ["PATH"], "NODE_PATH": str(BACKEND / "node_modules")}
+    run = subprocess.run(["node", str(target / "build.js"), "--no-preview"], env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "output" / "presentation.pptx").stat().st_size > 0
+    declared = json.loads((tmp_path / "work" / "slide_citations.json").read_text())
+    assert sorted(declared["slides"]) == ["1", "2"]

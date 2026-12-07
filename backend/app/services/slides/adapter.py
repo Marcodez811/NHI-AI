@@ -438,7 +438,12 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
             # ran. The sandbox builder resolves every grant strictly, so a
             # missing file must be left out rather than granted.
             outline = workspace / "work" / "outline.json"
-            return (*paths, outline) if outline.is_file() else paths
+            paths = (*paths, outline) if outline.is_file() else paths
+            if slide_ledger.layout_in_use(workspace, slide_ledger.read_ledger(workspace)):
+                # Rounds 2+: the orchestrator and its libraries are runnable but frozen.
+                src = workspace / slide_ledger.AUTHOR_SRC
+                paths = (*paths, src / "build.js", src / "lib")
+            return paths
         if stage == "reviewer":
             base = (
                 workspace / "work" / "evidence.json",
@@ -458,18 +463,23 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
         if stage == "extraction":
             return (workspace / "work" / "extracted",)
         if stage == "author":
-            return (
+            common = (
                 workspace / "output",
                 workspace / "work" / "rendered" / "preview",
                 workspace / "work" / "rendered" / "preview-pdf",
                 workspace / "work" / "images",
                 workspace / "work" / "outline_mapping.json",
                 workspace / "work" / "slide_citations.json",
-                # Persistent build script source so correction attempts can
-                # edit and re-run the deck instead of rebuilding from memory
-                # (never exposed to the reviewer, never published).
-                workspace / "work" / "author_src",
             )
+            ledger = slide_ledger.read_ledger(workspace)
+            if slide_ledger.layout_in_use(workspace, ledger):
+                # Rounds 2+ with the per-slide layout: only the open slides' modules.
+                modules = (workspace / slide_ledger.slide_module(n) for n in slide_ledger.open_slides(ledger))
+                return (*common, *(path for path in modules if path.is_file()))
+            # Persistent build script source so correction attempts can
+            # edit and re-run the deck instead of rebuilding from memory
+            # (never exposed to the reviewer, never published).
+            return (*common, workspace / "work" / "author_src")
         return ()
 
     async def build_extraction_prompt(self, value: SlidesTaskPayload, workspace: Path) -> str:
@@ -675,6 +685,17 @@ the frozen `work/evidence.json` store after this activation.
                     "若修改共用函式（例如 addHeader、addContentSlide、addFooter）會改變已鎖定投影片的輸出，"
                     "請新增新的輔助函式給需要修改的投影片使用，不要修改共用的函式。\n"
                 )
+            if slide_ledger.layout_in_use(workspace, ledger):
+                files = "、".join(slide_ledger.slide_module(n).as_posix() for n in editable)
+                prompt += (
+                    "\n## 建置檔案範圍\n"
+                    f"- 本輪只能編輯這些投影片檔：{files}\n"
+                    "- 修改後請重新執行 `node work/author_src/build.js`，以重新產生 output/presentation.pptx。\n"
+                    "- `work/author_src/build.js` 與 `work/author_src/lib/` 為唯讀，可執行但無法修改。"
+                    "若共用輔助函式需要調整，請在該投影片檔內寫一個區域輔助函式，不要修改 lib/。\n"
+                    "- 來源引用請改在該投影片檔的 `module.exports.citations` 中；"
+                    "已鎖定投影片的引用不得變更。\n"
+                )
             if prior_revision_feedback:
                 scope_note = (
                     f"Apply these only to the editable slides (第 {slide_ledger.format_slide_list(editable)} 張); "
@@ -821,7 +842,12 @@ the frozen `work/evidence.json` store after this activation.
         earlier = slide_ledger.previous_snapshot(workspace, attempt)
         slide_ledger.archive_snapshot(workspace, attempt)
         changed = slide_ledger.changed_slides(earlier, snapshot) if earlier is not None else []
-        return {"changed_slides": changed}
+        meta: dict[str, Any] = {"changed_slides": changed}
+        if attempt == 1:
+            count = len(slide_ledger.snapshot_fingerprints(snapshot))
+            if count and slide_ledger.missing_layout_files(workspace, count):
+                meta["layout_missing"] = True
+        return meta
 
     def check_attempt(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> None:
         """Send a locked-slide edit back as correctable feedback (attempts 2+)."""
@@ -831,7 +857,10 @@ the frozen `work/evidence.json` store after this activation.
         if attempt < 2 or ledger is None:
             return
         snapshot = slide_ledger.read_snapshot(workspace / "work" / "intermediate" / slide_ledger.SNAPSHOT_NAME)
-        violations = slide_ledger.locked_slide_violations(ledger, slide_ledger.snapshot_fingerprints(snapshot))
+        fingerprints = slide_ledger.snapshot_fingerprints(snapshot)
+        violations = slide_ledger.locked_slide_violations(
+            ledger, fingerprints, slide_ledger.citation_fingerprints(workspace, len(fingerprints))
+        )
         if not violations:
             return
         editable = slide_ledger.open_slides(ledger)
@@ -874,15 +903,22 @@ the frozen `work/evidence.json` store after this activation.
         if not fingerprints:
             return
         earlier = slide_ledger.previous_snapshot(workspace, author_attempt)
+        previous = slide_ledger.read_ledger(workspace)
         updated = slide_ledger.apply_review(
-            slide_ledger.read_ledger(workspace),
+            previous,
             review,
             fingerprints=fingerprints,
             review_round=reviewer_attempt,
             author_attempt=author_attempt,
             changed=slide_ledger.changed_slides(earlier, snapshot) if earlier is not None else (),
             stuck_ids=stuck_ids,
+            citations=slide_ledger.citation_fingerprints(workspace, len(fingerprints)),
         )
+        # The layout is judged once, after the first draft; later rounds keep that verdict.
+        if previous is not None and "layout_missing" in previous:
+            updated["layout_missing"] = previous["layout_missing"]
+        else:
+            updated["layout_missing"] = bool(slide_ledger.missing_layout_files(workspace, len(fingerprints)))
         slide_ledger.write_ledger(workspace, updated)
 
     def record_publication(

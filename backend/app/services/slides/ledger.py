@@ -220,6 +220,7 @@ def apply_review(
     author_attempt: int,
     changed: Sequence[int] = (),
     stuck_ids: Iterable[str] = (),
+    citations: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
     """Return the ledger after one normalised review.
 
@@ -254,6 +255,8 @@ def apply_review(
         old = previous.get(key) if isinstance(previous.get(key), Mapping) else {}
         entry: dict[str, Any] = dict(old)
         entry["fingerprint"] = fingerprints[number]
+        if citations is not None:
+            entry["citations_fingerprint"] = citations[number]
         in_scope = scope is None or number in scope
         targeted = int(old.get("attempts_targeted", 0) or 0)
         if old.get("status") == OPEN and author_attempt >= 2:
@@ -281,16 +284,73 @@ def apply_review(
     return {"content_slide_count": count, "slides": slides_out}
 
 
-def locked_slide_violations(ledger: Mapping[str, Any] | None, fingerprints: Mapping[int, str]) -> list[int]:
-    """Locked or stuck slides whose current content differs from the ledger."""
+def locked_slide_violations(
+    ledger: Mapping[str, Any] | None,
+    fingerprints: Mapping[int, str],
+    citations: Mapping[int, str] | None = None,
+) -> list[int]:
+    """Locked or stuck slides whose content or declared citations differ from the ledger."""
 
     slides = (ledger or {}).get("slides") or {}
     changed: list[int] = []
     for number in locked_slides(ledger):
-        recorded = (slides.get(str(number)) or {}).get("fingerprint")
+        entry = slides.get(str(number)) or {}
+        recorded = entry.get("fingerprint")
+        recorded_citations = entry.get("citations_fingerprint")
         if recorded and fingerprints.get(number) != recorded:
             changed.append(number)
+        elif citations is not None and recorded_citations and citations.get(number) != recorded_citations:
+            changed.append(number)
     return changed
+
+
+# --------------------------------------------------------------------------
+# Per-slide citations and the per-slide build layout
+# --------------------------------------------------------------------------
+
+AUTHOR_SRC = Path("work") / "author_src"
+CITATIONS_NAME = Path("work") / "slide_citations.json"
+
+
+def slide_module(number: int) -> Path:
+    """Workspace-relative path of one slide's module (two-digit zero padding)."""
+
+    return AUTHOR_SRC / "slides" / f"slide-{number:02d}.js"
+
+
+def citation_fingerprints(workspace: Path, count: int) -> dict[int, str]:
+    """Hash of each content slide's declared evidence IDs in ``slide_citations.json``."""
+
+    declared = (_read_json(workspace / CITATIONS_NAME) or {}).get("slides")
+    declared = declared if isinstance(declared, dict) else {}
+    result: dict[int, str] = {}
+    for number in range(1, count + 1):
+        entry = declared.get(str(number))
+        canonical = json.dumps(entry if entry is not None else [], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        result[number] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return result
+
+
+def missing_layout_files(workspace: Path, count: int) -> list[str]:
+    """Parts of the per-slide build layout that are absent (empty means it exists)."""
+
+    missing: list[str] = []
+    if not (workspace / AUTHOR_SRC / "build.js").is_file():
+        missing.append((AUTHOR_SRC / "build.js").as_posix())
+    lib = workspace / AUTHOR_SRC / "lib"
+    if not lib.is_dir() or not any(lib.glob("*.js")):
+        missing.append((AUTHOR_SRC / "lib").as_posix())
+    missing.extend(slide_module(n).as_posix() for n in range(1, count + 1) if not (workspace / slide_module(n)).is_file())
+    return missing
+
+
+def layout_in_use(workspace: Path, ledger: Mapping[str, Any] | None) -> bool:
+    """True when rounds 2+ should restrict the author to per-slide modules."""
+
+    if not ledger or ledger.get("layout_missing"):
+        return False
+    count = int(ledger.get("content_slide_count") or 0)
+    return count > 0 and not missing_layout_files(workspace, count)
 
 
 def format_slide_list(numbers: Sequence[int]) -> str:

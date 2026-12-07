@@ -203,6 +203,8 @@ def _attempt_event_metadata(meta: Any) -> dict[str, Any]:
     if isinstance(changed, (list, tuple)):
         result["changed_slides"] = ",".join(str(item) for item in changed)
         result["changed_count"] = len(changed)
+    if meta.get("layout_missing") is True:
+        result["layout_missing"] = True
     return result
 
 
