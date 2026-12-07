@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -51,6 +51,19 @@ describe("OutlineReview", () => {
         render(<OutlineReview jobId="job-1" onApproved={vi.fn()} />);
         await user.click(await screen.findByRole("button", { name: "核准第 2 版" }));
         expect(approveOutline).toHaveBeenCalledWith("job-1", 2);
+    });
+
+    it("locks the approve button on the first click and keeps it disabled after approval", async () => {
+        let resolveApprove: (value: unknown) => void = () => {};
+        approveOutline.mockReturnValueOnce(new Promise((resolve) => { resolveApprove = resolve; }));
+        render(<OutlineReview jobId="job-1" onApproved={vi.fn()} />);
+        const button = await screen.findByRole("button", { name: "核准第 2 版" });
+        // Two clicks in the same tick, before React re-renders.
+        fireEvent.click(button);
+        fireEvent.click(button);
+        expect(approveOutline).toHaveBeenCalledTimes(1);
+        resolveApprove({ job_id: "job-1", status: "running", phase: "drafting", approved_revision: 2 });
+        expect(await screen.findByRole("button", { name: "已核准第 2 版" })).toBeDisabled();
     });
 
     it("reloads and explains a stale approval without approving the newer revision", async () => {

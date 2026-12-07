@@ -47,9 +47,17 @@ export function OutlineReview({
     const [loading, setLoading] = useState(true);
     const [sending, setSending] = useState(false);
     const [approving, setApproving] = useState(false);
+    // Set once approval succeeds; the button stays disabled while the parent moves on to authoring.
+    const [approved, setApproved] = useState(false);
+    // State updates land on the next render, so a fast double click could pass the
+    // `approving` check twice; this ref locks synchronously on the first click.
+    const approveLock = useRef(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const resumedApprovedRevision = useRef<string | null>(null);
+
+    // Any in-flight request, or an approval that already went through, freezes the form.
+    const busy = sending || approving || approved;
 
     const loadRevision = async () => {
         setLoading(true);
@@ -83,7 +91,7 @@ export function OutlineReview({
     ) ?? [], [emphasis, revision]);
 
     const sendMessage = async () => {
-        if (!revision || sending || approving) return;
+        if (!revision || busy) return;
         const request = draft.trim() || (changedEmphasis.length
             ? `請調整各段落的著重程度：${changedEmphasis.map((node) => `${node.heading}改為「${EMPHASIS_OPTIONS.find((option) => option.value === emphasis[node.id])?.label}」`).join("；")}。`
             : "");
@@ -110,16 +118,19 @@ export function OutlineReview({
     };
 
     const approve = async () => {
-        if (!revision || approving || sending) return;
+        if (!revision || approveLock.current || approved || sending) return;
+        approveLock.current = true;
         const displayedRevision = revision.revision;
         setApproving(true);
         setError(null);
         setNotice(null);
         try {
             await approveSlideJobOutline(jobId, displayedRevision);
+            setApproved(true);
             setNotice(`已核准第 ${displayedRevision} 版，正在開始撰寫簡報。`);
             onApproved?.();
         } catch (approveError) {
+            approveLock.current = false;
             const conflict = approveConflict(approveError);
             if (conflict === "not-awaiting") {
                 setError("這份簡報目前無法核准大綱（可能已逾期或仍在處理中），請重新整理頁面。");
@@ -166,7 +177,7 @@ export function OutlineReview({
                                 <p className="text-sm font-medium">{index + 1}. {node.heading}</p>
                                 <p className="mt-1 text-sm text-muted-foreground">{node.intent}</p>
                             </div>
-                            <fieldset disabled={locked || sending || approving} className="flex shrink-0 items-center gap-1" aria-label={`${node.heading}的著重程度`}>
+                            <fieldset disabled={locked || busy} className="flex shrink-0 items-center gap-1" aria-label={`${node.heading}的著重程度`}>
                                 <legend className="sr-only">著重程度</legend>
                                 {EMPHASIS_OPTIONS.map((option) => <Button key={option.value} type="button" size="xs" variant={emphasis[node.id] === option.value ? "default" : "outline"} aria-pressed={emphasis[node.id] === option.value} onClick={() => setEmphasis((current) => ({ ...current, [node.id]: option.value }))}>{option.label}</Button>)}
                             </fieldset>
@@ -178,10 +189,10 @@ export function OutlineReview({
             {plannerReply && <p className="mt-4 rounded-lg bg-secondary/60 p-3 text-sm leading-6">{plannerReply}</p>}
             {!locked && <div className="mt-5 border-t border-border pt-4">
                 <label htmlFor="outline-message" className="text-sm font-medium">告訴規劃助手如何調整</label>
-                <Textarea id="outline-message" value={draft} onChange={(event) => setDraft(event.target.value)} disabled={sending || approving} maxLength={4000} rows={3} placeholder="例如：請加強改革對民眾的影響，並縮短背景說明。" className="mt-2" />
+                <Textarea id="outline-message" value={draft} onChange={(event) => setDraft(event.target.value)} disabled={busy} maxLength={4000} rows={3} placeholder="例如：請加強改革對民眾的影響，並縮短背景說明。" className="mt-2" />
                 <div className="mt-3 flex flex-wrap justify-between gap-2">
                     <p className="text-xs text-muted-foreground">變更著重程度後，按「產生新版本」才會套用。</p>
-                    <div className="flex gap-2"><Button type="button" variant="outline" onClick={() => void sendMessage()} disabled={sending || approving || (!draft.trim() && !changedEmphasis.length)}>{sending ? <LoaderCircle className="animate-spin" /> : <Send />}產生新版本</Button><Button type="button" onClick={() => void approve()} disabled={sending || approving}>{approving && <LoaderCircle className="animate-spin" />}核准第 {revision.revision} 版</Button></div>
+                    <div className="flex gap-2"><Button type="button" variant="outline" onClick={() => void sendMessage()} disabled={busy || (!draft.trim() && !changedEmphasis.length)}>{sending ? <LoaderCircle className="animate-spin" /> : <Send />}產生新版本</Button><Button type="button" onClick={() => void approve()} disabled={busy}>{approving && <LoaderCircle className="animate-spin" />}{approved ? "已核准" : "核准"}第 {revision.revision} 版</Button></div>
                 </div>
             </div>}
         </section>
