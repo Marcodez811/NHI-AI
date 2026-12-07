@@ -164,7 +164,18 @@ After the loop publishes, run one fresh full-deck review whose findings are atta
   - Open blocking findings never increase between rounds, except new findings on slides changed that round.
   - No finding ever appears on a slide locked in an earlier round, unless a cross-slide finding reopened it.
 
-## Decisions for the user (defaults assumed above)
+## Settled 2026-12-07: a job must not fail just because review didn't converge
+
+The user's top priority: users must always get a deck. D1 is settled as **publish with the open findings attached**, and all phases are to be built. This adds a "never fail on quality" layer, built alongside phases 1–3:
+
+1. **Keep the last good candidate.** Whenever deterministic validation passes for attempt *n*, also copy `output/presentation.pptx` (plus the citation and snapshot files the publish step reads) to `work/intermediate/attempts/attempt-{n}/`.
+2. **Out of attempts with findings still open, or findings stuck:** publish the current candidate (if it passed validation) with its open findings attached, instead of raising `SemanticReviewRejected`.
+3. **The last attempt fails deterministic validation, or changes a locked slide:** restore the most recent good candidate and publish that, with its open findings. Fail only when no attempt ever passed validation.
+4. **Reviewer output breaks the contract** (for example, it drops an earlier blocker or changes an id's identity, so `normalize_review_outcome` raises): retry the reviewer once with the error appended to its prompt. If it still fails, publish the current good candidate and mark the review as incomplete.
+5. **Infrastructure failures** (sandbox, provider outage, missing evidence) still fail the job, as today.
+6. **Result and UI:** `SlidesTaskResult` gains a quality summary, e.g. `review_status: "passed" | "open_findings" | "review_incomplete"` plus the open findings (slide number, category, claim, correction) and which attempt was published. Persist it on the job row with a migration. The slides job page shows the download as usual, plus a clearly marked 「尚有 N 項審查意見未解決」 panel listing them by slide. This is a completed job with warnings, not a failure.
+
+## Decisions for the user (defaults assumed above; D1 settled, see the section above)
 
 | # | Question | Default in this brief |
 |---|---|---|
