@@ -440,9 +440,12 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
             outline = workspace / "work" / "outline.json"
             paths = (*paths, outline) if outline.is_file() else paths
             if slide_ledger.layout_in_use(workspace, slide_ledger.read_ledger(workspace)):
-                # Rounds 2+: the orchestrator and its libraries are runnable but frozen.
-                src = workspace / slide_ledger.AUTHOR_SRC
-                paths = (*paths, src / "build.js", src / "lib")
+                # Rounds 2+: the whole build tree is visible but frozen. The author
+                # stage runs in a restricted sandbox where an ungranted path does not
+                # exist, so build.js must still see the locked slides' modules (and
+                # any data files) to rebuild the deck; the open slides' modules are
+                # granted writable on top of this (writable binds are mounted last).
+                paths = (*paths, workspace / slide_ledger.AUTHOR_SRC)
             return paths
         if stage == "reviewer":
             base = (

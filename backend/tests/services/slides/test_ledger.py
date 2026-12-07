@@ -373,8 +373,10 @@ def test_round_two_with_layout_grants_only_open_slide_modules(workspace):
     assert workspace / "output" in writable
     assert workspace / "work" / "slide_citations.json" in writable
 
+    # The author sandbox is restricted (ungranted paths don't exist), so the whole
+    # build tree must be visible read-only or build.js silently drops locked slides.
     read_only = adapter.stage_read_only_paths("author", workspace)
-    assert src / "build.js" in read_only and src / "lib" in read_only
+    assert src in read_only
 
 
 def test_missing_slide_file_is_not_granted_and_falls_back(workspace):
@@ -386,7 +388,7 @@ def test_missing_slide_file_is_not_granted_and_falls_back(workspace):
     src = workspace / "work" / "author_src"
     assert src / "slides" / "slide-02.js" not in writable
     assert src in writable
-    assert src / "build.js" not in adapter.stage_read_only_paths("author", workspace)
+    assert src not in adapter.stage_read_only_paths("author", workspace)
 
 
 def test_no_layout_or_no_ledger_keeps_todays_grants(workspace):
@@ -447,4 +449,57 @@ def test_skill_example_builds_a_deck(tmp_path):
     assert run.returncode == 0, run.stderr
     assert (tmp_path / "output" / "presentation.pptx").stat().st_size > 0
     declared = json.loads((tmp_path / "work" / "slide_citations.json").read_text())
+    assert sorted(declared["slides"]) == ["1", "2"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None or shutil.which("bwrap") is None, reason="node or bwrap is unavailable")
+def test_round_two_grants_rebuild_every_slide_in_the_real_sandbox(tmp_path):
+    """Regression: with only build.js and lib/ granted, the restricted author sandbox
+    hid the locked slides' modules and build.js silently dropped them (job d30ece59)."""
+
+    import os
+    import re
+    import zipfile
+
+    from app.services.agentic.runner import build_bwrap_launch_args
+
+    workspace = tmp_path / "job"
+    src = workspace / "work" / "author_src"
+    shutil.copytree(EXAMPLE, src)
+    for name in ("output", "work/rendered/preview", "work/rendered/preview-pdf", "work/images", "work/extracted/assets", "template"):
+        (workspace / name).mkdir(parents=True, exist_ok=True)
+    for name in ("work/evidence.json", "work/sources.json", "work/slide_citations.json", "work/outline_mapping.json"):
+        (workspace / name).write_text("{}", encoding="utf-8")
+    state = ledger.empty_ledger(2)
+    state["layout_missing"] = False
+    state["slides"] = {"1": {"status": "open", "open_findings": ["x"]}, "2": {"status": "locked", "open_findings": []}}
+    ledger.write_ledger(workspace, state)
+
+    adapter = SlidesWorkflowAdapter()
+    args = list(build_bwrap_launch_args(
+        workspace,
+        codex_bin=Path("/bin/true"),
+        writable=True,
+        backend_root=BACKEND,
+        read_only_paths=adapter.stage_read_only_paths("author", workspace),
+        writable_paths=adapter.stage_writable_paths("author", workspace),
+        restrict_workspace=True,
+    ))
+    # node may live under a root the sandbox masks (e.g. ~/.nvm); mount its install read-only.
+    node_root = Path(shutil.which("node")).resolve().parents[1]
+    sandbox = [*args[: args.index("/bin/true")], "--ro-bind", str(node_root), str(node_root)]
+    script = (
+        f"cd {workspace} && {shutil.which('node')} work/author_src/build.js --no-preview && "
+        "(echo x >> work/author_src/slides/slide-02.js 2>/dev/null && echo LOCKED_WRITABLE || true)"
+    )
+    env = {"PATH": os.environ["PATH"], "NODE_PATH": str(BACKEND / "node_modules")}
+    run = subprocess.run([*sandbox, "/bin/sh", "-c", script], env=env, capture_output=True, text=True, timeout=120)
+    if run.returncode != 0 and "bwrap" in run.stderr:
+        pytest.skip(f"bwrap cannot create a sandbox here: {run.stderr.strip()[:200]}")
+    assert run.returncode == 0, run.stderr
+    assert "LOCKED_WRITABLE" not in run.stdout
+    with zipfile.ZipFile(workspace / "output" / "presentation.pptx") as deck:
+        slides = [name for name in deck.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)]
+    assert len(slides) == 3  # both content slides plus the references slide
+    declared = json.loads((workspace / "work" / "slide_citations.json").read_text())
     assert sorted(declared["slides"]) == ["1", "2"]
