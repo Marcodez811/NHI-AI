@@ -74,6 +74,8 @@ Wire it in through an optional adapter hook, e.g. `adapter.after_review(value, w
 
 ### Locked-slide check
 
+> Update 2026-12-07: a locked-slide change no longer rejects the attempt. The slide is reopened (`reopened_reason: changed_while_locked`) and re-reviewed next round, because job 65aaf3bd lost four attempts to this check.
+
 After `validate_generated` for author attempt *n ≥ 2*, compare every locked slide's fingerprint with the ledger. If any differ, raise `DeterministicValidationError` with a finding such as `{"code": "locked_slide_changed", "slides": [2, 7], "message": "第 2、7 張已通過審查並鎖定，請還原這些投影片的內容，只修改第 4、9 張。"}`.
 
 That reuses the existing correctable-validation path: the author gets the feedback and one attempt is used. Reverting automatically isn't possible yet, because the deck is produced by a script; phase 4 removes the need.
@@ -180,7 +182,7 @@ The user's top priority: users must always get a deck. D1 is settled as **publis
 | # | Question | Default in this brief |
 |---|---|---|
 | D1 | When attempts run out or findings are stuck: fail the job, or publish with the open findings attached and shown on the job page? | Fail, as today. |
-| D2 | When the author changes a locked slide: send it back as a correctable finding (costs an attempt), or fail that attempt outright? | Correctable finding. |
+| D2 | When the author changes a locked slide: send it back as a correctable finding (costs an attempt), or fail that attempt outright? | Correctable finding. **Superseded 2026-12-07:** the slide is reopened for re-review instead of costing an attempt (job 65aaf3bd lost four attempts this way). |
 | D3 | Run the final advisory full-deck review? | No, add later if locked slides turn out to hide problems. |
 | D4 | Count `material_omission` as advisory unless it changes a number's meaning (period, denominator, population)? It's the most subjective category. | Unchanged (blocking). |
 | D5 | Build order | Phases 1 → 2 → 3, then 4 as its own Codex run. |

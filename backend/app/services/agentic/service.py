@@ -145,6 +145,15 @@ async def _check_author_completion(adapter: Any, value: Any, result: AgentExecut
     await _call(check, value, result, workspace)
 
 
+def _validation_codes(exc: BaseException) -> str:
+    codes = (
+        str(code).strip()
+        for code in getattr(exc, "diagnostic_codes", getattr(exc, "codes", ())) or ()
+        if str(code).strip()
+    )
+    return ",".join(codes)[:200]
+
+
 def _validation_telemetry(exc: BaseException) -> str:
     """Render a safe validator diagnostic while retaining stable codes."""
 
@@ -203,6 +212,10 @@ def _attempt_event_metadata(meta: Any) -> dict[str, Any]:
     if isinstance(changed, (list, tuple)):
         result["changed_slides"] = ",".join(str(item) for item in changed)
         result["changed_count"] = len(changed)
+    reopened = meta.get("reopened_slides")
+    if isinstance(reopened, (list, tuple)) and reopened:
+        result["reopened_slides"] = ",".join(str(item) for item in reopened)
+        result["reopened_count"] = len(reopened)
     if meta.get("layout_missing") is True:
         result["layout_missing"] = True
     return result
@@ -996,12 +1009,17 @@ async def _execute_bounded_agents(
                 check_attempt = getattr(adapter, "check_attempt", None)
                 if check_attempt is not None:
                     try:
-                        await _call(check_attempt, value, workspace, author_attempt)
+                        checked = await _call(check_attempt, value, workspace, author_attempt)
+                        attempt_meta = {**attempt_meta, **_attempt_event_metadata(checked)}
                     except DeterministicValidationError:
                         raise
                     except Exception:
                         logger.exception("Optional adapter hook failed", hook="check_attempt")
             except DeterministicValidationError as exc:
+                await _optional_hook(adapter, "record_validation_feedback", value, workspace, author_attempt, exc)
+                codes = _validation_codes(exc)
+                code_meta = {"error_code": codes} if codes else {}
+                code_note = f": {codes.replace(',', ', ')}" if codes else ""
                 if author_attempt >= max_rounds and lenient and good_attempt is not None:
                     restored = await _optional_hook(adapter, "restore_candidate", value, workspace, good_attempt)
                     if restored:
@@ -1013,8 +1031,8 @@ async def _execute_bounded_agents(
                             runner="system",
                             attempt=author_attempt,
                             status="completed",
-                            message="Last attempt was invalid; the previous validated candidate was restored.",
-                            metadata={**attempt_meta, "review_status": "restored"},
+                            message=f"Last attempt was invalid; the previous validated candidate was restored{code_note}.",
+                            metadata={**attempt_meta, **code_meta, "review_status": "restored"},
                             duration_ms=round((asyncio.get_running_loop().time() - validator_started) * 1000),
                         )
                         return await publish_with_quality(
@@ -1044,8 +1062,8 @@ async def _execute_bounded_agents(
                     runner="system",
                     attempt=author_attempt,
                     status="completed",
-                    message="Deterministic validation returned correctable findings.",
-                    metadata=attempt_meta or None,
+                    message=f"Deterministic validation returned correctable findings{code_note}.",
+                    metadata={**attempt_meta, **code_meta} or None,
                     duration_ms=round((asyncio.get_running_loop().time() - validator_started) * 1000),
                 )
                 prompt = await build_revision_prompt(

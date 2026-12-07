@@ -258,6 +258,10 @@ def apply_review(
         if citations is not None:
             entry["citations_fingerprint"] = citations[number]
         in_scope = scope is None or number in scope
+        if in_scope:
+            # A reopened slide is judged again this round; the marker has done its job.
+            entry.pop("reopened_reason", None)
+            entry.pop("reopened_at_attempt", None)
         targeted = int(old.get("attempts_targeted", 0) or 0)
         if old.get("status") == OPEN and author_attempt >= 2:
             targeted += 1
@@ -302,6 +306,48 @@ def locked_slide_violations(
         elif citations is not None and recorded_citations and citations.get(number) != recorded_citations:
             changed.append(number)
     return changed
+
+
+def reopen_changed_locked(
+    ledger: Mapping[str, Any],
+    numbers: Sequence[int],
+    fingerprints: Mapping[int, str],
+    citations: Mapping[int, str] | None,
+    *,
+    attempt: int,
+) -> dict[str, Any]:
+    """Return the ledger with locked slides that changed set back to ``open``.
+
+    They carry no findings, so continuity is unaffected; the scoped reviewer
+    simply sees them again because scope is the set of open slides.
+    """
+
+    slides = dict(ledger.get("slides") or {})
+    for number in numbers:
+        key = str(number)
+        entry = dict(slides.get(key) or {})
+        entry.update(
+            status=OPEN,
+            open_findings=[],
+            stuck_findings=[],
+            reopened_reason="changed_while_locked",
+            reopened_at_attempt=attempt,
+        )
+        if number in fingerprints:
+            entry["fingerprint"] = fingerprints[number]
+        if citations is not None and number in citations:
+            entry["citations_fingerprint"] = citations[number]
+        entry.pop("locked_at_review", None)
+        slides[key] = entry
+    return {**ledger, "slides": slides}
+
+
+def reopened_slides(ledger: Mapping[str, Any] | None) -> list[int]:
+    return sorted(
+        int(number)
+        for number, entry in ((ledger or {}).get("slides") or {}).items()
+        if isinstance(entry, Mapping) and entry.get("status") == OPEN and entry.get("reopened_reason")
+    )
 
 
 # --------------------------------------------------------------------------

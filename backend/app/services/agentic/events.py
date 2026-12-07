@@ -72,6 +72,8 @@ _ALLOWED_METADATA = frozenset(
         "decision",
         "changed_slides",
         "changed_count",
+        "reopened_slides",
+        "reopened_count",
         "layout_missing",
         "dropped_out_of_scope",
         "stuck_count",

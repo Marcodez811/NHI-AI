@@ -185,21 +185,44 @@ def test_archive_attempt_reports_changed_slides_against_the_previous_attempt(wor
     assert (workspace / "work/intermediate/attempts/attempt-2/deck_snapshot.json").is_file()
 
 
-def test_check_attempt_rejects_a_locked_slide_change_naming_the_slides(workspace):
+def test_check_attempt_reopens_a_changed_locked_slide_instead_of_rejecting(workspace):
     adapter = SlidesWorkflowAdapter()
     seed_round_one(workspace, adapter, deck("a", "b", "c"), [blocker("x", [2])])
 
     write_deck(workspace, deck("a", "b fixed", "c"))
-    adapter.check_attempt(None, workspace, 2)  # only the open slide changed
+    assert adapter.check_attempt(None, workspace, 2) is None  # only the open slide changed
 
     write_deck(workspace, deck("a", "b fixed", "c touched"))
-    with pytest.raises(DeterministicValidationError) as raised:
-        adapter.check_attempt(None, workspace, 2)
-    payload = json.loads(str(raised.value).split("deterministic validation failed: ", 1)[1])
-    assert payload["findings"][0]["code"] == "locked_slide_changed"
-    assert payload["findings"][0]["slides"] == [3]
-    assert "第 3 張" in payload["findings"][0]["message"]
-    assert "只修改第 2 張" in payload["findings"][0]["message"]
+    assert adapter.check_attempt(None, workspace, 2) == {"reopened_slides": [3]}
+    state = ledger.read_ledger(workspace)
+    assert ledger.open_slides(state) == [2, 3]
+    entry = state["slides"]["3"]
+    assert entry["reopened_reason"] == "changed_while_locked"
+    assert entry["reopened_at_attempt"] == 2
+    assert entry["fingerprint"] == ledger.slide_fingerprint(deck("a", "b fixed", "c touched")["slides"][2])
+    # The reviewer's scope, renders and prompt now include the reopened slide.
+    (workspace / "work" / "rendered" / "final" / "slide-3.png").write_bytes(b"x")
+    grants = adapter.stage_read_only_paths("reviewer", workspace)
+    assert workspace / "work" / "rendered" / "final" / "slide-3.png" in grants
+    section = adapter._scope_review_section(workspace, review(blocker("x", [2])))
+    assert "本輪被修改，請重新完整審查：第 3 張" in section
+    # New findings on it are kept by scope_review.
+    outcome = ReviewOutcome(summary="s", findings=[blocker("x", [2], finding_id="review-1-finding-1"), blocker("new", [3], finding_id="review-2-finding-2")])
+    kept, dropped = adapter.scope_review(None, workspace, outcome, review(blocker("x", [2])))
+    assert dropped == 0 and len(kept.findings) == 2
+    # Once reviewed clean, the slide locks again and the marker is gone.
+    adapter.after_review(None, workspace, ReviewOutcome(summary="s", findings=[]), author_attempt=2, reviewer_attempt=2)
+    state = ledger.read_ledger(workspace)
+    assert ledger.open_slides(state) == []
+    assert "reopened_reason" not in state["slides"]["3"]
+
+
+def test_record_validation_feedback_writes_the_attempt_file(workspace):
+    adapter = SlidesWorkflowAdapter()
+    exc = DeterministicValidationError("bad", findings=[{"code": "text_overflow"}], diagnostic_codes=("text_overflow",))
+    adapter.record_validation_feedback(None, workspace, 3, exc)
+    saved = json.loads((workspace / "work/intermediate/attempts/attempt-3/validation.json").read_text(encoding="utf-8"))
+    assert saved["codes"] == ["text_overflow"] and saved["findings"] == [{"code": "text_overflow"}]
 
 
 def test_check_attempt_is_skipped_for_the_first_attempt(workspace):
@@ -376,7 +399,7 @@ def test_no_layout_or_no_ledger_keeps_todays_grants(workspace):
     assert src in adapter.stage_writable_paths("author", workspace)
 
 
-def test_changed_citation_on_a_locked_slide_is_rejected(workspace):
+def test_changed_citation_on_a_locked_slide_reopens_it(workspace):
     adapter = SlidesWorkflowAdapter()
     write_citations(workspace, {"1": ["a"], "2": ["b"], "3": ["c"]})
     seed_round_one(workspace, adapter, deck("a", "b", "c"), [blocker("x", [2])])
@@ -385,10 +408,8 @@ def test_changed_citation_on_a_locked_slide_is_rejected(workspace):
     adapter.check_attempt(None, workspace, 2)  # the open slide may change its citations
 
     write_citations(workspace, {"1": ["a", "z"], "2": ["b"], "3": ["c"]})
-    with pytest.raises(DeterministicValidationError) as raised:
-        adapter.check_attempt(None, workspace, 2)
-    assert raised.value.diagnostic_codes == ("locked_slide_changed",)
-    assert raised.value.findings[0]["slides"] == [1]
+    assert adapter.check_attempt(None, workspace, 2) == {"reopened_slides": [1]}
+    assert 1 in ledger.open_slides(ledger.read_ledger(workspace))
 
 
 def test_corrective_prompt_names_editable_slide_files_when_layout_exists(workspace, monkeypatch):

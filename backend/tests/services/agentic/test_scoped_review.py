@@ -96,6 +96,13 @@ class NeverFailAdapter(ModernReviewAdapter):
     def build_review_prompt(self, value, workspace, audit, context, previous_review=None):
         return "review"
 
+    reopened = None
+
+    def check_attempt(self, value, workspace, attempt):
+        if attempt == 2 and self.reopened:
+            return {"reopened_slides": self.reopened}
+        return None
+
 
 async def run(adapter, runner, tmp_path, events=None):
     return await execute_workflow(
@@ -255,6 +262,45 @@ async def test_dropped_out_of_scope_findings_are_counted_in_reviewer_metadata(tm
     assert result.status is WorkflowStatus.COMPLETED
     reviewer_events = [event for event in events if event["event_type"] == "node_completed" and event["node_id"] == "reviewer"]
     assert reviewer_events[1]["metadata"]["dropped_out_of_scope"] == 2
+
+
+@pytest.mark.asyncio
+async def test_reopened_locked_slide_does_not_cost_the_attempt_and_is_reported(tmp_path):
+    adapter = NeverFailAdapter()
+    adapter.reopened = [3, 5]
+    runner = ScriptedReviewRunner(
+        [
+            ReviewOutcome(summary="s", findings=[finding("a")]),
+            ReviewOutcome(summary="s", findings=[finding("a", status="resolved", finding_id="review-1-finding-1")]),
+        ]
+    )
+    events = []
+    result = await run(adapter, runner, tmp_path, events)
+
+    assert result.status is WorkflowStatus.COMPLETED
+    assert [request.node_id for request in runner.requests] == ["author", "reviewer", "author", "reviewer"]
+    passed = [e for e in events if e["event_type"] == "node_completed" and e["node_id"] == "validator" and e["attempt"] == 2]
+    assert passed[0]["metadata"]["reopened_slides"] == "3,5"
+    assert passed[0]["metadata"]["reopened_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_correctable_validation_failure_reports_the_codes(tmp_path):
+    class CodedAdapter(NeverFailAdapter):
+        def validate_generated(self, value, workspace):
+            self.attempt_seen.append(len(self.attempt_seen) + 1)
+            if len(self.attempt_seen) == 1:
+                raise DeterministicValidationError("bad", diagnostic_codes=("text_overflow", "citation_missing"))
+
+    adapter = CodedAdapter()
+    runner = ScriptedReviewRunner([ReviewOutcome(summary="clean", findings=[])])
+    events = []
+    result = await run(adapter, runner, tmp_path, events)
+
+    assert result.status is WorkflowStatus.COMPLETED
+    failed = [e for e in events if e["node_id"] == "validator" and "correctable" in (e.get("message") or "")]
+    assert failed[0]["message"] == "Deterministic validation returned correctable findings: text_overflow, citation_missing."
+    assert failed[0]["metadata"]["error_code"] == "text_overflow,citation_missing"
 
 
 class CrashingRunner(ScriptedReviewRunner):

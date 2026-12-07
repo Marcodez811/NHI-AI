@@ -681,7 +681,8 @@ the frozen `work/evidence.json` store after this activation.
                         else ""
                     )
                     + "- 最後的「參考資料」投影片由後端重寫，不受鎖定限制。\n"
-                    "- 已鎖定的投影片已通過審查；任何改動其文字、表格、圖表或圖片的修改都會被退回。"
+                    "- 已鎖定的投影片已通過審查，請不要改動；若本輪改動了其文字、表格、圖表或圖片，"
+                    "該投影片會被重新審查，並可能出現新的問題。"
                     "若修改共用函式（例如 addHeader、addContentSlide、addFooter）會改變已鎖定投影片的輸出，"
                     "請新增新的輔助函式給需要修改的投影片使用，不要修改共用的函式。\n"
                 )
@@ -792,8 +793,17 @@ the frozen `work/evidence.json` store after this activation.
         ]
         numbers = slide_ledger.format_slide_list(scope)
         renders = ", ".join(f"slide-{number}.png" for number in scope)
+        reopened = slide_ledger.reopened_slides(ledger)
+        reopened_note = (
+            f"以下投影片在上一輪已通過，但本輪被修改，請重新完整審查：第 {slide_ledger.format_slide_list(reopened)} 張。"
+            "它們沒有先前的 findings，但可以提出新的 findings。\n"
+            if reopened
+            else ""
+        )
         return (
             "This is a scoped re-review, not a fresh review of the whole deck.\n"
+            + reopened_note
+            +
             f"本輪審查範圍：第 {numbers} 張. Only these slides changed or remain open; the other slides "
             "already passed review and are context only. Never raise a finding on a slide outside the scope. "
             f"Only these final renders are available: {renders}. Read the rest of the deck from "
@@ -849,30 +859,46 @@ the frozen `work/evidence.json` store after this activation.
                 meta["layout_missing"] = True
         return meta
 
-    def check_attempt(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> None:
-        """Send a locked-slide edit back as correctable feedback (attempts 2+)."""
+    def check_attempt(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> dict[str, Any] | None:
+        """Reopen locked slides an attempt changed so they are reviewed again (attempts 2+).
+
+        This used to reject the attempt (``locked_slide_changed``); a shared helper
+        edit then cost every remaining attempt, so it is now telemetry only.
+        """
 
         del value
         ledger = slide_ledger.read_ledger(workspace)
         if attempt < 2 or ledger is None:
-            return
+            return None
         snapshot = slide_ledger.read_snapshot(workspace / "work" / "intermediate" / slide_ledger.SNAPSHOT_NAME)
         fingerprints = slide_ledger.snapshot_fingerprints(snapshot)
-        violations = slide_ledger.locked_slide_violations(
-            ledger, fingerprints, slide_ledger.citation_fingerprints(workspace, len(fingerprints))
-        )
+        citations = slide_ledger.citation_fingerprints(workspace, len(fingerprints))
+        violations = slide_ledger.locked_slide_violations(ledger, fingerprints, citations)
         if not violations:
-            return
-        editable = slide_ledger.open_slides(ledger)
-        message = (
-            f"第 {slide_ledger.format_slide_list(violations)} 張已通過審查並鎖定，請還原這些投影片的內容"
-            + (f"，只修改第 {slide_ledger.format_slide_list(editable)} 張。" if editable else "。")
+            return None
+        slide_ledger.write_ledger(
+            workspace,
+            slide_ledger.reopen_changed_locked(ledger, violations, fingerprints, citations, attempt=attempt),
         )
-        finding = {"code": "locked_slide_changed", "slides": violations, "message": message}
-        raise DeterministicValidationError(
-            "deterministic validation failed: " + json.dumps({"findings": [finding]}, ensure_ascii=False, sort_keys=True),
-            findings=[finding],
-            diagnostic_codes=("locked_slide_changed",),
+        return {"reopened_slides": violations}
+
+    def record_validation_feedback(
+        self, value: SlidesTaskPayload, workspace: Path, attempt: int, error: BaseException
+    ) -> None:
+        """Keep the validator's rendered findings next to the attempt, hidden from the author."""
+
+        del value
+        findings = getattr(error, "findings", None) or []
+        payload = {
+            "attempt": attempt,
+            "codes": list(getattr(error, "diagnostic_codes", ()) or ()),
+            "findings": list(findings),
+            "message": str(error)[:4000],
+        }
+        target = slide_ledger.attempt_dir(workspace, attempt)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "validation.json").write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
         )
 
     def keep_candidate(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> None:
