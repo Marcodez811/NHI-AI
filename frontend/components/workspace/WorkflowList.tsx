@@ -45,8 +45,8 @@ const workflows = [
         available: false,
     },
     {
-        label: "備餐資料產製",
-        description: "整理來源文件並產出備餐資料",
+        label: "備參資料產製",
+        description: "整理來源文件並產出供長官參考的備參資料",
         icon: FileStack,
         available: false,
     },
