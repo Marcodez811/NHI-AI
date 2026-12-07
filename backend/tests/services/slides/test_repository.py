@@ -424,3 +424,26 @@ async def test_recover_stale_running_requeue_failed_and_skipped(tmp_path, sql_ba
     finally:
         if session is not None:
             session.close()
+
+
+@pytest.mark.asyncio
+async def test_mark_terminal_persists_the_review_quality_summary():
+    repository = InMemorySlideJobRepository()
+    job_id = uuid4()
+    await repository.create(_job(job_id))
+    await repository.claim(job_id, lease_token="worker-1", lease_seconds=300)
+
+    finding = {"slide_number": 4, "slides": [4], "category": "factual", "claim": "c", "correction": "fix"}
+    job = await repository.mark_terminal(
+        job_id,
+        status=JobStatus.COMPLETED.value,
+        phase=AgentPhase.COMPLETED.value,
+        artifact_key="deck.pptx",
+        lease_token="worker-1",
+        review_status="open_findings",
+        review_findings=[finding],
+        published_attempt=3,
+    )
+
+    assert job.status == JobStatus.COMPLETED.value
+    assert (job.review_status, job.review_findings, job.published_attempt) == ("open_findings", [finding], 3)

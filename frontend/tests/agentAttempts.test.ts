@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentNodeSnapshot } from "../lib/api/agents";
-import { deriveAgentAttempts } from "../components/dev/agent/attempts";
+import { deriveAgentAttempts, formatChangedSlides } from "../components/dev/agent/attempts";
 import { nodeLabel } from "../components/dev/agent/format";
 
 const event = (
@@ -94,5 +94,25 @@ describe("nodeLabel", () => {
         const [first] = attempts.get("author") ?? [];
         expect(first.status).toBe("completed");
         expect(first.finishedAt).toBe("2026-01-01T00:00:05Z");
+    });
+});
+
+describe("validator changed slides", () => {
+    it("reads changed_slides from the validator completion event", () => {
+        const completed: AgentEvent = {
+            ...event(3, "node_completed", "2026-01-01T00:00:09Z", 2, 100),
+            node_id: "validator",
+            metadata: { changed_slides: "2,4", changed_count: 2 },
+        };
+        const attempts = deriveAgentAttempts([completed], []);
+        const view = attempts.get("validator")?.[0];
+
+        expect(view?.changedSlides).toEqual([2, 4]);
+        expect(formatChangedSlides(view?.changedSlides)).toBe("本次變更：第 2、4 張");
+    });
+
+    it("reports no change when the count is zero and nothing when metadata is absent", () => {
+        expect(formatChangedSlides([])).toBe("本次變更：無");
+        expect(formatChangedSlides(undefined)).toBeNull();
     });
 });

@@ -99,6 +99,38 @@ describe("SlideJobView", () => {
         expect(screen.getByRole("link", { name: "下載 PPTX" })).toHaveAttribute("href", "/download/job-route");
     });
 
+    it("lists unresolved review findings next to the download", () => {
+        showJob(
+            job({
+                status: "completed",
+                phase: "completed",
+                download_url: "/download/job-route",
+                review_status: "open_findings",
+                open_findings: [
+                    { slide_number: 4, slides: [4], category: "material_omission", claim: "缺少年度", correction: "補上年度" },
+                    { slide_number: null, slides: [2, 7], category: "misleading_synthesis", claim: "合併不當", correction: "" },
+                ],
+            }),
+            "completed",
+        );
+
+        render(<SlideJobView jobId="job-route" docs={[]} />);
+
+        expect(screen.getByRole("link", { name: "下載 PPTX" })).toBeInTheDocument();
+        expect(screen.getByText("尚有 2 項審查意見未解決")).toBeInTheDocument();
+        expect(screen.getByText(/第 4 張/)).toBeInTheDocument();
+        expect(screen.getByText(/第 2、7 張/)).toBeInTheDocument();
+        expect(screen.getByText("缺少年度")).toBeInTheDocument();
+    });
+
+    it("shows no warning panel for a passed review", () => {
+        showJob(job({ status: "completed", phase: "completed", download_url: "/d", review_status: "passed", open_findings: [] }), "completed");
+
+        render(<SlideJobView jobId="job-route" docs={[]} />);
+
+        expect(screen.queryByText(/審查意見未解決/)).not.toBeInTheDocument();
+    });
+
     it("shows a clear failed state", () => {
         showJob(job({ status: "failed", phase: "failed", error: "來源格式不支援" }), "failed");
 

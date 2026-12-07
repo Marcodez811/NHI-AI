@@ -1,9 +1,9 @@
 "use client";
 
-import { CheckCircle2, Download } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download } from "lucide-react";
 
 import type { DocumentRead } from "../../lib/api/documents";
-import type { SlideJob } from "../../lib/api/slides";
+import type { SlideJob, SlideOpenFinding } from "../../lib/api/slides";
 import { Button } from "../ui/button";
 import { documentDisplayName, formatDateTime } from "./WorkspaceViewUtils";
 
@@ -58,6 +58,7 @@ export function SlideCompletedResult({
                         <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
                         <span>簡報已完成驗證，可以下載檔案。</span>
                     </div>
+                    <OpenFindingsPanel job={job} />
                     <dl className="mt-6 grid gap-4 border-t border-border pt-5 text-sm sm:grid-cols-3">
                         <div className="min-w-0">
                             <dt className="text-xs text-muted-foreground">來源</dt>
@@ -80,5 +81,53 @@ export function SlideCompletedResult({
                 </div>
             </div>
         </section>
+    );
+}
+
+const CATEGORY_LABELS: Record<string, string> = {
+    material_omission: "遺漏重要資訊",
+    misleading_synthesis: "綜整易生誤解",
+    unsupported_claim: "缺乏佐證",
+    contradicted_claim: "與資料矛盾",
+};
+
+function categoryLabel(category: string): string {
+    return CATEGORY_LABELS[category] ?? "審查意見";
+}
+
+function slideLabel(finding: SlideOpenFinding): string {
+    const slides = finding.slides.length > 0 ? finding.slides : finding.slide_number ? [finding.slide_number] : [];
+    return slides.length > 0 ? `第 ${slides.join("、")} 張` : "整份簡報";
+}
+
+/** A completed job with warnings: the deck is usable, but review left items open. */
+function OpenFindingsPanel({ job }: { job: SlideJob }) {
+    const findings = job.open_findings ?? [];
+    if (job.review_status === "review_incomplete") {
+        return (
+            <div role="status" className="mt-4 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                <span>審查未能完整完成，內容未經完整審查，請在使用前自行檢查。</span>
+            </div>
+        );
+    }
+    if (job.review_status !== "open_findings" || findings.length === 0) return null;
+    return (
+        <div role="status" className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            <p className="flex items-center gap-2 font-medium">
+                <AlertTriangle size={16} className="shrink-0" />
+                尚有 {findings.length} 項審查意見未解決
+            </p>
+            <p className="mt-1 text-xs">簡報可以下載使用，但以下項目建議在使用前人工確認。</p>
+            <ul className="mt-3 space-y-2">
+                {findings.map((finding, index) => (
+                    <li key={`${finding.category}-${index}`} className="rounded-md bg-background/70 px-3 py-2 text-foreground">
+                        <p className="text-xs font-medium text-muted-foreground">{slideLabel(finding)} · {categoryLabel(finding.category)}</p>
+                        {finding.claim && <p className="mt-1">{finding.claim}</p>}
+                        {finding.correction && <p className="mt-1 text-xs text-muted-foreground">建議修正：{finding.correction}</p>}
+                    </li>
+                ))}
+            </ul>
+        </div>
     );
 }

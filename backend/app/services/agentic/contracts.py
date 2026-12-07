@@ -685,6 +685,12 @@ class BaseWorkflowAdapter(Generic[InputT, OutputT]):
     author_skills: Sequence[str] = ()
     reviewer_skills: Sequence[str] = ()
     independent_semantic_review = False
+    # "independent" | "continuity" | "scoped".  ``None`` keeps the legacy
+    # boolean above: True means "independent", False means "continuity".
+    review_mode: str | None = None
+    # Quality never fails the job: out of attempts, stuck findings, or a failed
+    # last attempt publish the best validated candidate with its open findings.
+    publish_with_open_findings = False
     stage_isolation = False
     # Stage 5: planning is opt-in the same way extraction is -- ``planner_role``
     # stays ``None`` for every workflow that does not declare a planning agent, so

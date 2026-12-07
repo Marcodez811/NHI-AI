@@ -52,6 +52,9 @@ class SlideJobService:
             download_filename=result.download_filename,
             finished_at=result.finished_at,
             lease_token=lease_token,
+            review_status=result.review_status,
+            review_findings=[item.model_dump(mode="json") for item in result.open_findings],
+            published_attempt=result.published_attempt,
         )
 
     @staticmethod

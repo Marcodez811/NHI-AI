@@ -70,6 +70,11 @@ _ALLOWED_METADATA = frozenset(
         "persistent_count",
         "stagnant_transitions",
         "decision",
+        "changed_slides",
+        "changed_count",
+        "dropped_out_of_scope",
+        "stuck_count",
+        "review_status",
     }
 )
 

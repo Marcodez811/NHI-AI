@@ -21,7 +21,9 @@ from .contracts import (
     DeterministicValidationError,
     ValidationInfrastructureError,
     ReviewDecision,
+    ReviewFindingStatus,
     ReviewOutcome,
+    ReviewSeverity,
     evaluate_review,
     normalize_review_outcome,
     TurnRequest,
@@ -189,6 +191,32 @@ class SemanticReviewRejected(WorkflowExecutionError):
 def _blocking_message(count: int) -> str:
     noun = "finding" if count == 1 else "findings"
     return f"Reviewer found {count} blocking {noun}."
+
+
+def _attempt_event_metadata(meta: Any) -> dict[str, Any]:
+    """Flatten adapter attempt metadata into the scalar telemetry allowlist."""
+
+    if not isinstance(meta, dict):
+        return {}
+    result: dict[str, Any] = {}
+    changed = meta.get("changed_slides")
+    if isinstance(changed, (list, tuple)):
+        result["changed_slides"] = ",".join(str(item) for item in changed)
+        result["changed_count"] = len(changed)
+    return result
+
+
+async def _optional_hook(adapter: Any, name: str, *args: Any, **kwargs: Any) -> Any:
+    """Call a best-effort adapter hook; bookkeeping must never fail a job."""
+
+    hook = getattr(adapter, name, None)
+    if hook is None:
+        return None
+    try:
+        return await _call(hook, *args, **kwargs)
+    except Exception:
+        logger.exception("Optional adapter hook failed", hook=name)
+        return None
 
 
 async def _persist_review_history(
@@ -777,7 +805,17 @@ async def _execute_bounded_agents(
     reviewer_role = str(getattr(adapter, "reviewer_role", "presentation_reviewer"))
     author_skills = _stage_skills(adapter, "author", staged)
     reviewer_skills = _stage_skills(adapter, "reviewer", staged)
-    independent_review = bool(getattr(adapter, "independent_semantic_review", False))
+    review_mode = getattr(adapter, "review_mode", None) or (
+        "independent" if getattr(adapter, "independent_semantic_review", False) else "continuity"
+    )
+    independent_review = review_mode == "independent"
+    scoped_review = review_mode == "scoped"
+    # Never fail on quality: publish the best validated candidate with its open findings.
+    lenient = bool(getattr(adapter, "publish_with_open_findings", False))
+    good_attempt: int | None = None
+    review_of_good: ReviewOutcome | None = None
+    targeted_counts: dict[str, int] = {}
+    stuck_ids: set[str] = set()
     # Advisory reviews never reject: unresolved findings stay with the published result.
     advisory_review = bool(getattr(adapter, "advisory_review", False))
     author_attempt = 1
@@ -811,6 +849,34 @@ async def _execute_bounded_agents(
                 f"After author attempt {completed_attempt} ({source}):\n{latest_feedback}"
             )
         return revised_prompt
+
+    async def publish_with_quality(review_status: str, review: ReviewOutcome | None, published_attempt: int) -> AgentExecutionResult:
+        """Hand the candidate to publication together with its review quality."""
+
+        await _optional_hook(
+            adapter,
+            "record_publication",
+            value,
+            workspace,
+            review_status=review_status,
+            review=review,
+            published_attempt=published_attempt,
+        )
+        return author_result
+
+    async def recover_last_good(exc: BaseException) -> AgentExecutionResult | None:
+        """After a runtime failure, deliver the last validated candidate instead of failing."""
+
+        if not lenient or good_attempt is None or isinstance(exc, ValidationInfrastructureError):
+            return None
+        restored = await _optional_hook(adapter, "restore_candidate", value, workspace, good_attempt)
+        if not restored:
+            return None
+        return await publish_with_quality(
+            "open_findings" if review_of_good is not None else "review_incomplete",
+            review_of_good,
+            good_attempt,
+        )
 
     while author_attempt <= max_rounds:
         await _emit_phase(progress_callback, AgentPhase.DRAFTING if author_attempt == 1 else AgentPhase.REVISING)
@@ -865,6 +931,9 @@ async def _execute_bounded_agents(
                 message="Author agent failed.",
                 duration_ms=round((asyncio.get_running_loop().time() - author_started) * 1000),
             )
+            recovered = await recover_last_good(exc)
+            if recovered is not None:
+                return recovered
             raise
         try:
             await _check_author_completion(adapter, value, author_result, workspace)
@@ -882,6 +951,9 @@ async def _execute_bounded_agents(
                 message="Author output check failed.",
                 duration_ms=round((asyncio.get_running_loop().time() - author_started) * 1000),
             )
+            recovered = await recover_last_good(exc)
+            if recovered is not None:
+                return recovered
             raise WorkflowExecutionError("author output check failed") from exc
         await _emit_event(
             event_callback,
@@ -911,12 +983,43 @@ async def _execute_bounded_agents(
             message="Deterministic validation started.",
         )
         validate_generated = getattr(adapter, "validate_generated", None)
+        attempt_meta: dict[str, Any] = {}
         if validate_generated is not None:
             try:
                 validation = await _call(validate_generated, value, workspace)
                 if validation is False:
                     raise DeterministicValidationError("deterministic validation failed")
+                archived = await _optional_hook(adapter, "archive_attempt", value, workspace, author_attempt)
+                attempt_meta = _attempt_event_metadata(archived)
+                check_attempt = getattr(adapter, "check_attempt", None)
+                if check_attempt is not None:
+                    try:
+                        await _call(check_attempt, value, workspace, author_attempt)
+                    except DeterministicValidationError:
+                        raise
+                    except Exception:
+                        logger.exception("Optional adapter hook failed", hook="check_attempt")
             except DeterministicValidationError as exc:
+                if author_attempt >= max_rounds and lenient and good_attempt is not None:
+                    restored = await _optional_hook(adapter, "restore_candidate", value, workspace, good_attempt)
+                    if restored:
+                        await _emit_event(
+                            event_callback,
+                            "node_completed",
+                            node_id="validator",
+                            role="deterministic_validator",
+                            runner="system",
+                            attempt=author_attempt,
+                            status="completed",
+                            message="Last attempt was invalid; the previous validated candidate was restored.",
+                            metadata={**attempt_meta, "review_status": "restored"},
+                            duration_ms=round((asyncio.get_running_loop().time() - validator_started) * 1000),
+                        )
+                        return await publish_with_quality(
+                            "open_findings" if review_of_good is not None else "review_incomplete",
+                            review_of_good,
+                            good_attempt,
+                        )
                 if author_attempt >= max_rounds:
                     await _emit_event(
                         event_callback,
@@ -940,6 +1043,7 @@ async def _execute_bounded_agents(
                     attempt=author_attempt,
                     status="completed",
                     message="Deterministic validation returned correctable findings.",
+                    metadata=attempt_meta or None,
                     duration_ms=round((asyncio.get_running_loop().time() - validator_started) * 1000),
                 )
                 prompt = await build_revision_prompt(
@@ -983,120 +1087,195 @@ async def _execute_bounded_agents(
             attempt=author_attempt,
             status="completed",
             message="Deterministic validation passed.",
+            metadata=attempt_meta or None,
             duration_ms=round((asyncio.get_running_loop().time() - validator_started) * 1000),
         )
+        if lenient:
+            await _optional_hook(adapter, "keep_candidate", value, workspace, author_attempt)
+            good_attempt = author_attempt
+            review_of_good = None
 
         await _emit_phase(progress_callback, AgentPhase.REVIEWING)
-        reviewer_attempt += 1
-        review_prompt = await _build_review_prompt(
-            adapter,
-            value,
-            workspace,
-            author_result.last_audit or author_result,
-            review_context,
-            None if independent_review else previous_review,
-        )
-        review_request = AgentExecutionRequest(
-            run_id=run_id,
-            node_id="reviewer",
-            role=reviewer_role,
-            attempt=reviewer_attempt,
-            model=reviewer_model,
-            reasoning_effort=reviewer_reasoning_effort,
-            workspace=workspace,
-            prompt=str(review_prompt),
-            sandbox=_stage_sandbox(adapter, "reviewer"),
-            # The reviewer always requests the provider-neutral typed output
-            # (docs/agents-sdk-migration-plan.md Stage 2): the selected runner
-            # -- Codex or the Agents SDK -- hands back an already-validated
-            # ``ReviewOutcome`` on ``AgentExecutionResult.output`` rather than
-            # text this coordinator would have to parse itself.
-            output_type=ReviewOutcome,
-            skill_names=reviewer_skills,
-            audit_path=_attempt_audit_path(workspace, "reviewer", reviewer_attempt),
-            hidden_paths=_stage_hidden_paths(adapter, "reviewer", workspace),
-            read_only_paths=_stage_read_only_paths(adapter, "reviewer", workspace),
-            writable_paths=_stage_writable_paths(adapter, "reviewer", workspace),
-            restrict_workspace=bool(getattr(adapter, "stage_isolation", False)),
-        )
-        reviewer_runner = _runner_for_node(selected_runner, reviewer_runner_name)
-        await _emit_event(
-            event_callback,
-            "node_started",
-            node_id="reviewer",
-            role=reviewer_role,
-            model=reviewer_model,
-            reasoning_effort=reviewer_reasoning_effort,
-            runner=reviewer_runner_name,
-            attempt=reviewer_attempt,
-            status="running",
-            message="Reviewer agent started.",
-        )
-        reviewer_started = asyncio.get_running_loop().time()
-        try:
-            review_result = await _run_agent(
-                reviewer_runner,
-                review_request,
-                progress_callback=_node_progress_callback(progress_callback, review_request, reviewer_runner_name),
+        review: ReviewOutcome | None = None
+        evaluation: Any = None
+        review_result: Any = None
+        review_error: str | None = None
+        dropped_count = 0
+        review_tries = 2 if lenient else 1
+        for review_try in range(review_tries):
+            reviewer_attempt += 1
+            review_prompt = await _build_review_prompt(
+                adapter,
+                value,
+                workspace,
+                author_result.last_audit or author_result,
+                review_context,
+                None if independent_review else previous_review,
             )
-        except Exception as exc:
+            if review_error:
+                review_prompt = (
+                    f"{review_prompt}\n\n## Your previous response was rejected\n{review_error}\n"
+                    "Return every earlier open blocking finding exactly once, with the same finding_id, "
+                    "category, issue_key and severity as before."
+                )
+            review_request = AgentExecutionRequest(
+                run_id=run_id,
+                node_id="reviewer",
+                role=reviewer_role,
+                attempt=reviewer_attempt,
+                model=reviewer_model,
+                reasoning_effort=reviewer_reasoning_effort,
+                workspace=workspace,
+                prompt=str(review_prompt),
+                sandbox=_stage_sandbox(adapter, "reviewer"),
+                # The reviewer always requests the provider-neutral typed output
+                # (docs/agents-sdk-migration-plan.md Stage 2): the selected runner
+                # -- Codex or the Agents SDK -- hands back an already-validated
+                # ``ReviewOutcome`` on ``AgentExecutionResult.output`` rather than
+                # text this coordinator would have to parse itself.
+                output_type=ReviewOutcome,
+                skill_names=reviewer_skills,
+                audit_path=_attempt_audit_path(workspace, "reviewer", reviewer_attempt),
+                hidden_paths=_stage_hidden_paths(adapter, "reviewer", workspace),
+                read_only_paths=_stage_read_only_paths(adapter, "reviewer", workspace),
+                writable_paths=_stage_writable_paths(adapter, "reviewer", workspace),
+                restrict_workspace=bool(getattr(adapter, "stage_isolation", False)),
+            )
+            reviewer_runner = _runner_for_node(selected_runner, reviewer_runner_name)
             await _emit_event(
                 event_callback,
-                "node_failed",
+                "node_started",
                 node_id="reviewer",
                 role=reviewer_role,
                 model=reviewer_model,
                 reasoning_effort=reviewer_reasoning_effort,
                 runner=reviewer_runner_name,
                 attempt=reviewer_attempt,
-                status="failed",
-                message=safe_error(str(exc), "Reviewer agent failed."),
-                duration_ms=round((asyncio.get_running_loop().time() - reviewer_started) * 1000),
+                status="running",
+                message="Reviewer agent started.",
             )
-            raise
-        try:
-            continuity = None if independent_review else previous_review
-            if not isinstance(review_result.output, ReviewOutcome):
-                # Both runners are required to populate ``output`` for a
-                # typed request (see ``output_type=ReviewOutcome`` above); a
-                # runner that returns free-form text instead is a defect in
-                # that runner, not a correctable reviewer finding.
-                raise WorkflowExecutionError("reviewer runner did not return a validated review outcome")
-            if advisory_review:
-                # The adapter merges its own checks and assigns stable ids, so
-                # the model need not echo previous finding ids.
-                review = await _call(adapter.combine_review, value, workspace, review_result.output)
-                continuity = previous_review
-                review_attempt, review_cap = reviewer_attempt, int(adapter.review_round_limit) + 1
-            else:
-                review = normalize_review_outcome(review_result.output, continuity, attempt=reviewer_attempt)
-                review_attempt, review_cap = author_attempt, max_rounds
-            evaluation = evaluate_review(
-                review,
-                continuity,
-                attempt=review_attempt,
-                max_attempts=review_cap,
-                stagnant_transitions=stagnant_transitions,
-                # Slides reviews are independent observations of the current
-                # candidate.  Repeated blockers still consume attempts, but
-                # never trip a semantic stagnation shortcut.
-                stagnation_limit=(10**9 if independent_review else stagnation_limit),
-            )
-        except Exception as exc:
-            await _emit_event(
-                event_callback,
-                "node_failed",
-                node_id="reviewer",
-                role=reviewer_role,
-                model=reviewer_model,
-                reasoning_effort=reviewer_reasoning_effort,
-                runner=reviewer_runner_name,
-                attempt=reviewer_attempt,
-                status="failed",
-                message=safe_error(str(exc), "Reviewer response was invalid."),
-                duration_ms=round((asyncio.get_running_loop().time() - reviewer_started) * 1000),
-            )
-            raise
+            reviewer_started = asyncio.get_running_loop().time()
+            try:
+                review_result = await _run_agent(
+                    reviewer_runner,
+                    review_request,
+                    progress_callback=_node_progress_callback(progress_callback, review_request, reviewer_runner_name),
+                )
+            except Exception as exc:
+                await _emit_event(
+                    event_callback,
+                    "node_failed",
+                    node_id="reviewer",
+                    role=reviewer_role,
+                    model=reviewer_model,
+                    reasoning_effort=reviewer_reasoning_effort,
+                    runner=reviewer_runner_name,
+                    attempt=reviewer_attempt,
+                    status="failed",
+                    message=safe_error(str(exc), "Reviewer agent failed."),
+                    duration_ms=round((asyncio.get_running_loop().time() - reviewer_started) * 1000),
+                )
+                if lenient and good_attempt == author_attempt and not isinstance(exc, ValidationInfrastructureError):
+                    # The current candidate validated; only its review is missing.
+                    return await publish_with_quality("review_incomplete", None, author_attempt)
+                recovered = await recover_last_good(exc)
+                if recovered is not None:
+                    return recovered
+                raise
+            try:
+                continuity = None if independent_review else previous_review
+                if not isinstance(review_result.output, ReviewOutcome):
+                    # Both runners are required to populate ``output`` for a
+                    # typed request (see ``output_type=ReviewOutcome`` above); a
+                    # runner that returns free-form text instead is a defect in
+                    # that runner, not a correctable reviewer finding.
+                    raise WorkflowExecutionError("reviewer runner did not return a validated review outcome")
+                if advisory_review:
+                    # The adapter merges its own checks and assigns stable ids, so
+                    # the model need not echo previous finding ids.
+                    review = await _call(adapter.combine_review, value, workspace, review_result.output)
+                    continuity = previous_review
+                    review_attempt, review_cap = reviewer_attempt, int(adapter.review_round_limit) + 1
+                else:
+                    candidate_output = review_result.output
+                    dropped_count = 0
+                    if scoped_review and previous_review is not None:
+                        scope_hook = getattr(adapter, "scope_review", None)
+                        if scope_hook is not None:
+                            candidate_output, dropped_count = await _call(
+                                scope_hook, value, workspace, candidate_output, previous_review
+                            )
+                        # Findings the reviewer was never shown (stuck ones) are
+                        # carried forward unchanged so continuity still holds.
+                        returned_ids = {item.finding_id for item in candidate_output.findings if item.finding_id}
+                        carried = [
+                            item
+                            for item in previous_review.findings
+                            if item.finding_id in stuck_ids and item.finding_id not in returned_ids
+                        ]
+                        if carried:
+                            candidate_output = candidate_output.model_copy(
+                                update={"findings": [*candidate_output.findings, *carried]}
+                            )
+                    review = normalize_review_outcome(candidate_output, continuity, attempt=reviewer_attempt)
+                    review_attempt, review_cap = author_attempt, max_rounds
+                if scoped_review and previous_review is not None:
+                    # Per-finding stagnation: a finding still open after
+                    # ``stagnation_limit`` targeted attempts stops going to the author.
+                    targeted_now = {
+                        item.finding_id
+                        for item in previous_review.findings
+                        if item.finding_id
+                        and item.status is ReviewFindingStatus.OPEN
+                        and item.severity is ReviewSeverity.BLOCKING
+                        and item.finding_id not in stuck_ids
+                    }
+                    for finding_id in targeted_now:
+                        targeted_counts[finding_id] = targeted_counts.get(finding_id, 0) + 1
+                    for item in review.findings:
+                        if (
+                            item.finding_id in targeted_now
+                            and item.status is ReviewFindingStatus.OPEN
+                            and item.severity is ReviewSeverity.BLOCKING
+                            and targeted_counts[item.finding_id] >= stagnation_limit
+                        ):
+                            stuck_ids.add(item.finding_id)
+                evaluation = evaluate_review(
+                    review,
+                    continuity,
+                    attempt=review_attempt,
+                    max_attempts=review_cap,
+                    stagnant_transitions=stagnant_transitions,
+                    # Independent and scoped reviews never trip the whole-review
+                    # stagnation shortcut; scoped reviews track it per finding above.
+                    stagnation_limit=(10**9 if (independent_review or scoped_review) else stagnation_limit),
+                )
+                break
+            except Exception as exc:
+                await _emit_event(
+                    event_callback,
+                    "node_failed",
+                    node_id="reviewer",
+                    role=reviewer_role,
+                    model=reviewer_model,
+                    reasoning_effort=reviewer_reasoning_effort,
+                    runner=reviewer_runner_name,
+                    attempt=reviewer_attempt,
+                    status="failed",
+                    message=safe_error(str(exc), "Reviewer response was invalid."),
+                    duration_ms=round((asyncio.get_running_loop().time() - reviewer_started) * 1000),
+                )
+                contract_violation = isinstance(exc, ValueError) and not isinstance(exc, WorkflowExecutionError)
+                if not (lenient and contract_violation):
+                    raise
+                review = None
+                evaluation = None
+                review_error = safe_error(str(exc), "The review did not follow the required contract.")
+        if review is None or evaluation is None:
+            # The reviewer broke its contract twice: the validated candidate is
+            # still delivered, with the review marked incomplete.
+            await _emit_phase(progress_callback, AgentPhase.PUBLISHING, "Review incomplete; publishing the validated candidate.")
+            return await publish_with_quality("review_incomplete", None, author_attempt)
         review_count = evaluation.blocking_count
         await _emit_event(
             event_callback,
@@ -1118,18 +1297,41 @@ async def _execute_bounded_agents(
                 "persistent_count": evaluation.persistent_count,
                 "stagnant_transitions": evaluation.stagnant_transitions,
                 "decision": evaluation.decision.value,
+                **({"dropped_out_of_scope": dropped_count, "stuck_count": len(stuck_ids)} if scoped_review else {}),
             },
             duration_ms=review_result.duration_ms or round((asyncio.get_running_loop().time() - reviewer_started) * 1000),
         )
         await _persist_review_history(workspace, reviewer_attempt, review, evaluation)
+        await _optional_hook(
+            adapter,
+            "after_review",
+            value,
+            workspace,
+            review,
+            author_attempt=author_attempt,
+            reviewer_attempt=reviewer_attempt,
+            stuck_ids=frozenset(stuck_ids),
+        )
         if not independent_review:
             previous_review = review
             stagnant_transitions = evaluation.stagnant_transitions
+        review_of_good = review
         if evaluation.decision is ReviewDecision.PUBLISH:
-            return author_result
+            return await publish_with_quality("passed", review, author_attempt) if lenient else author_result
         if advisory_review and evaluation.decision is not ReviewDecision.RETRY:
             # Round limit or stagnation: the draft is published with its open issues.
             return author_result
+        fixable = [
+            item
+            for item in review.findings
+            if item.status is ReviewFindingStatus.OPEN
+            and item.severity is ReviewSeverity.BLOCKING
+            and item.finding_id not in stuck_ids
+        ]
+        if lenient and (evaluation.decision is not ReviewDecision.RETRY or not fixable):
+            # Out of attempts, or only stuck findings remain: deliver the deck
+            # with the unresolved findings attached instead of failing the job.
+            return await publish_with_quality("open_findings", review, author_attempt)
         if evaluation.decision in {ReviewDecision.REJECT_MAX_ATTEMPTS, ReviewDecision.REJECT_STAGNATED}:
             failure_message = (
                 "Semantic review stagnated; no prior blockers were resolved."
@@ -1139,7 +1341,12 @@ async def _execute_bounded_agents(
             await _emit_phase(progress_callback, AgentPhase.FAILED, failure_message)
             raise SemanticReviewRejected(review_count, reason=evaluation.decision)
         feedback_hook = getattr(adapter, "revision_feedback", None) or getattr(adapter, "build_revision_feedback", None)
-        feedback = await _call(feedback_hook, value, review, author_result) if feedback_hook is not None else str(review)
+        feedback_review = (
+            review.model_copy(update={"findings": [item for item in review.findings if item.finding_id not in stuck_ids]})
+            if stuck_ids
+            else review
+        )
+        feedback = await _call(feedback_hook, value, feedback_review, author_result) if feedback_hook is not None else str(feedback_review)
         # Do not silently discard findings when the reviewer returned a large
         # structured response. The adapter may provide a JSON file path or a
         # compact string; the full value is passed through unchanged.

@@ -30,6 +30,7 @@ from app.services.agentic.contracts import (
     ReviewFindingStatus,
     ReviewOutcome,
     ReviewSeverity,
+    review_finding_identity,
 )
 from app.services.agentic.job_model_context import stage_settings
 from app.services.virtual_fs import SharedVolumeDocumentResolver
@@ -46,6 +47,7 @@ from .artifacts import (
     validate_source_paths,
     verify_output,  # compatibility export for legacy callers; validator owns new checks
 )
+from . import ledger as slide_ledger
 from .contracts import JobError
 from .runtime import build_job_environment, build_prompt
 from .source_manifest import (
@@ -192,7 +194,10 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
     extraction_skills = ("source-document-extraction",)
     author_skills = ("pptx-nhi-tw",)
     reviewer_skills = ("semantic-slide-review",)
-    independent_semantic_review = True
+    # Round 1 reviews the whole deck; later rounds re-check only open slides,
+    # with the earlier findings carried forward (see ledger.py).
+    review_mode = "scoped"
+    publish_with_open_findings = True
     preserve_revision_feedback_history = True
     stage_isolation = True
     input_type = SlidesTaskPayload
@@ -401,6 +406,9 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
             (
                 workspace / "work" / "intermediate" / "semantic_review_history.json",
                 workspace / "work" / "intermediate" / "semantic_review.json",
+                slide_ledger.ledger_path(workspace),
+                slide_ledger.quality_path(workspace),
+                slide_ledger.attempts_dir(workspace),
             )
         )
         return tuple(hidden)
@@ -432,11 +440,16 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
             outline = workspace / "work" / "outline.json"
             return (*paths, outline) if outline.is_file() else paths
         if stage == "reviewer":
-            return (
+            base = (
                 workspace / "work" / "evidence.json",
                 workspace / "work" / "intermediate" / "deck_snapshot.json",
-                workspace / "work" / "rendered" / "final",
             )
+            final_dir = workspace / "work" / "rendered" / "final"
+            # Later rounds see only the renders of the slides under review.
+            scope = slide_ledger.open_slides(slide_ledger.read_ledger(workspace))
+            renders = [final_dir / f"slide-{number}.png" for number in scope]
+            renders = [path for path in renders if path.is_file()]
+            return (*base, *renders) if renders else (*base, final_dir)
         return ()
 
     def stage_writable_paths(self, stage: str, workspace: Path) -> tuple[Path, ...]:
@@ -645,11 +658,36 @@ the frozen `work/evidence.json` store after this activation.
                 "Before finishing, verify each blocking finding individually "
                 "and state which slide or artifact change resolves it.\n"
             )
+            ledger = await asyncio.to_thread(slide_ledger.read_ledger, workspace)
+            editable = slide_ledger.open_slides(ledger)
+            locked = slide_ledger.locked_slides(ledger)
+            if ledger is not None and editable:
+                prompt += (
+                    "\n## 本輪修改範圍\n"
+                    f"- 本輪只能修改：第 {slide_ledger.format_slide_list(editable)} 張\n"
+                    + (
+                        f"- 已鎖定（不得變更內容）：第 {slide_ledger.format_slide_list(locked)} 張\n"
+                        if locked
+                        else ""
+                    )
+                    + "- 最後的「參考資料」投影片由後端重寫，不受鎖定限制。\n"
+                    "- 已鎖定的投影片已通過審查；任何改動其文字、表格、圖表或圖片的修改都會被退回。"
+                    "若修改共用函式（例如 addHeader、addContentSlide、addFooter）會改變已鎖定投影片的輸出，"
+                    "請新增新的輔助函式給需要修改的投影片使用，不要修改共用的函式。\n"
+                )
             if prior_revision_feedback:
+                scope_note = (
+                    f"Apply these only to the editable slides (第 {slide_ledger.format_slide_list(editable)} 張); "
+                    "locked slides already passed review. "
+                    if ledger is not None and editable
+                    else ""
+                )
                 prompt += (
                     "\n## Earlier blocking findings whose fixes must be preserved\n"
                     "These findings came from earlier author attempts. They may already be fixed; "
-                    "do not undo those fixes while addressing the latest feedback. Check the current "
+                    "do not undo those fixes while addressing the latest feedback. "
+                    + scope_note
+                    + "Check the current "
                     "deck against each one before finishing, and repair any that has recurred.\n\n"
                     + "\n\n".join(prior_revision_feedback)
                     + "\n"
@@ -668,9 +706,9 @@ the frozen `work/evidence.json` store after this activation.
         review_context: Any,
         previous_review: ReviewOutcome | None = None,
     ) -> str:
-        del audit, previous_review
+        del audit
         requested_title = getattr(value, "title", "") or "(not provided)"
-        return (
+        return self._scope_review_section(workspace, previous_review) + (
             "Perform a fresh semantic-only review of the current candidate. Do not modify any file. "
             "Use only the frozen evidence.json, deck_snapshot.json, and final PNG renders listed below. "
             "Do not open source PDF, DOCX, Markdown, or text files. Do not inspect prior semantic-review "
@@ -708,6 +746,164 @@ the frozen `work/evidence.json` store after this activation.
             "removing slides; the deterministic validator owns deck structure. "
             "The delivered deck must not use speaker notes. "
             f"Review inputs: {json.dumps(review_context or {}, ensure_ascii=False)}"
+        )
+
+    @staticmethod
+    def _scope_review_section(workspace: Path, previous_review: ReviewOutcome | None) -> str:
+        """Round 2+: name the slides under review and the findings to report on."""
+
+        ledger = slide_ledger.read_ledger(workspace)
+        scope = slide_ledger.open_slides(ledger)
+        if ledger is None or previous_review is None or not scope:
+            return ""
+        stuck = slide_ledger.stuck_finding_ids(ledger)
+        earlier = [
+            {
+                "finding_id": item.finding_id,
+                "category": item.category,
+                "issue_key": item.issue_key,
+                "severity": item.severity.value,
+                "slides": slide_ledger.finding_slides(item),
+                "claim": item.claim or item.description,
+            }
+            for item in previous_review.findings
+            if slide_ledger.is_open_blocker(item) and item.finding_id not in stuck
+        ]
+        numbers = slide_ledger.format_slide_list(scope)
+        renders = ", ".join(f"slide-{number}.png" for number in scope)
+        return (
+            "This is a scoped re-review, not a fresh review of the whole deck.\n"
+            f"本輪審查範圍：第 {numbers} 張. Only these slides changed or remain open; the other slides "
+            "already passed review and are context only. Never raise a finding on a slide outside the scope. "
+            f"Only these final renders are available: {renders}. Read the rest of the deck from "
+            "deck_snapshot.json.\n"
+            "Earlier open blocking findings for these slides, each of which must be returned exactly once "
+            "with the same finding_id, category, issue_key and severity, and a `status` of `resolved` "
+            "(the current deck fixes it) or `open` (it is still present):\n"
+            f"{json.dumps(earlier, ensure_ascii=False)}\n"
+            "Raise a new finding only on an in-scope slide. If fixing it would require a change on another "
+            "slide, include both slides in `locations` (for example [\"slide:4\", \"slide:7\"]). "
+            "Findings carried over from earlier rounds must use the same wording of category and issue_key.\n\n"
+        )
+
+    def scope_review(
+        self,
+        value: SlidesTaskPayload,
+        workspace: Path,
+        outcome: ReviewOutcome,
+        previous: ReviewOutcome | None,
+    ) -> tuple[ReviewOutcome, int]:
+        """Drop new findings raised only on locked slides; return how many."""
+
+        del value
+        ledger = slide_ledger.read_ledger(workspace)
+        scope = set(slide_ledger.open_slides(ledger))
+        if ledger is None or previous is None or not scope:
+            return outcome, 0
+        known_ids = {item.finding_id for item in previous.findings if item.finding_id}
+        known_identities = {review_finding_identity(item) for item in previous.findings}
+        kept = []
+        dropped = 0
+        for finding in outcome.findings:
+            is_new = finding.finding_id not in known_ids and review_finding_identity(finding) not in known_identities
+            slides = slide_ledger.finding_slides(finding)
+            if is_new and slides and not (set(slides) & scope):
+                dropped += 1
+                continue
+            kept.append(finding)
+        return outcome.model_copy(update={"findings": kept}), dropped
+
+    def archive_attempt(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> dict[str, Any]:
+        """Keep this attempt's snapshot and report which content slides it changed."""
+
+        del value
+        snapshot = slide_ledger.read_snapshot(workspace / "work" / "intermediate" / slide_ledger.SNAPSHOT_NAME)
+        earlier = slide_ledger.previous_snapshot(workspace, attempt)
+        slide_ledger.archive_snapshot(workspace, attempt)
+        changed = slide_ledger.changed_slides(earlier, snapshot) if earlier is not None else []
+        return {"changed_slides": changed}
+
+    def check_attempt(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> None:
+        """Send a locked-slide edit back as correctable feedback (attempts 2+)."""
+
+        del value
+        ledger = slide_ledger.read_ledger(workspace)
+        if attempt < 2 or ledger is None:
+            return
+        snapshot = slide_ledger.read_snapshot(workspace / "work" / "intermediate" / slide_ledger.SNAPSHOT_NAME)
+        violations = slide_ledger.locked_slide_violations(ledger, slide_ledger.snapshot_fingerprints(snapshot))
+        if not violations:
+            return
+        editable = slide_ledger.open_slides(ledger)
+        message = (
+            f"第 {slide_ledger.format_slide_list(violations)} 張已通過審查並鎖定，請還原這些投影片的內容"
+            + (f"，只修改第 {slide_ledger.format_slide_list(editable)} 張。" if editable else "。")
+        )
+        finding = {"code": "locked_slide_changed", "slides": violations, "message": message}
+        raise DeterministicValidationError(
+            "deterministic validation failed: " + json.dumps({"findings": [finding]}, ensure_ascii=False, sort_keys=True),
+            findings=[finding],
+            diagnostic_codes=("locked_slide_changed",),
+        )
+
+    def keep_candidate(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> None:
+        """Copy the validated candidate so a later failed attempt cannot lose it."""
+
+        del value
+        slide_ledger.save_candidate(workspace, attempt)
+
+    def restore_candidate(self, value: SlidesTaskPayload, workspace: Path, attempt: int) -> bool:
+        del value
+        return slide_ledger.restore_candidate(workspace, attempt)
+
+    def after_review(
+        self,
+        value: SlidesTaskPayload,
+        workspace: Path,
+        review: ReviewOutcome,
+        *,
+        author_attempt: int,
+        reviewer_attempt: int,
+        stuck_ids: frozenset[str] = frozenset(),
+    ) -> None:
+        """Apply the review's slide transitions to the ledger."""
+
+        del value
+        snapshot = slide_ledger.read_snapshot(workspace / "work" / "intermediate" / slide_ledger.SNAPSHOT_NAME)
+        fingerprints = slide_ledger.snapshot_fingerprints(snapshot)
+        if not fingerprints:
+            return
+        earlier = slide_ledger.previous_snapshot(workspace, author_attempt)
+        updated = slide_ledger.apply_review(
+            slide_ledger.read_ledger(workspace),
+            review,
+            fingerprints=fingerprints,
+            review_round=reviewer_attempt,
+            author_attempt=author_attempt,
+            changed=slide_ledger.changed_slides(earlier, snapshot) if earlier is not None else (),
+            stuck_ids=stuck_ids,
+        )
+        slide_ledger.write_ledger(workspace, updated)
+
+    def record_publication(
+        self,
+        value: SlidesTaskPayload,
+        workspace: Path,
+        *,
+        review_status: str,
+        review: ReviewOutcome | None,
+        published_attempt: int,
+    ) -> None:
+        """Remember the quality summary that ``publish`` attaches to the result."""
+
+        del value
+        slide_ledger.write_quality(
+            workspace,
+            {
+                "review_status": review_status,
+                "open_findings": slide_ledger.open_finding_summaries(review),
+                "published_attempt": published_attempt,
+            },
         )
 
     def post_author_completion_check(self, value: SlidesTaskPayload, result: Any, workspace: Path) -> None:
@@ -822,6 +1018,7 @@ the frozen `work/evidence.json` store after this activation.
         deck = workspace / "output" / "presentation.pptx"
         published = await asyncio.to_thread(publish_output, deck, str(value.job_id), settings.agent_output_root)
         await asyncio.to_thread(self._record_artifact, value, published)
+        quality = await asyncio.to_thread(slide_ledger.read_quality, workspace) or {}
         return SlidesTaskResult(
             job_id=value.job_id,
             status=JobStatus.COMPLETED,
@@ -829,6 +1026,9 @@ the frozen `work/evidence.json` store after this activation.
             download_filename=self._download_filename(value.title),
             started_at=datetime.now(timezone.utc),
             finished_at=datetime.now(timezone.utc),
+            review_status=str(quality.get("review_status") or "passed"),
+            open_findings=list(quality.get("open_findings") or []),
+            published_attempt=quality.get("published_attempt"),
         )
 
     @staticmethod

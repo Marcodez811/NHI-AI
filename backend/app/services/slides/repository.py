@@ -45,7 +45,7 @@ class SlideJobRepository(Protocol):
     async def claim(self, job_id: UUID, *, lease_token: str, lease_seconds: int = 300, allow_resume_from_awaiting_input: bool = False) -> tuple[SlideJob | None, bool]: ...
     async def update(self, job: SlideJob) -> SlideJob: ...
     async def update_progress(self, job_id: UUID, *, phase: str, stage: str | None = None, message: str | None = None, lease_token: str | None = None, lease_seconds: int | None = None) -> SlideJob | None: ...
-    async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None) -> SlideJob | None: ...
+    async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None, review_status: str | None = None, review_findings: list[dict] | None = None, published_attempt: int | None = None) -> SlideJob | None: ...
     async def pause_for_outline_approval(self, job_id: UUID, *, message: str | None = None, lease_token: str | None = None) -> SlideJob | None: ...
     async def expire_awaiting_input(self, job_id: UUID, *, cutoff: datetime, error: str) -> SlideJob | None: ...
     async def recover_stale_running(self, job_id: UUID, *, now: datetime, max_attempts: int = 3, stale_before: datetime) -> tuple[SlideJob | None, str]: ...
@@ -118,7 +118,7 @@ class InMemorySlideJobRepository:
             job.lease_expires_at = job.updated_at + timedelta(seconds=lease_seconds)
         return job
 
-    async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None) -> SlideJob | None:
+    async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None, review_status: str | None = None, review_findings: list[dict] | None = None, published_attempt: int | None = None) -> SlideJob | None:
         job = self.jobs.get(job_id)
         if job is None or (lease_token is not None and job.lease_token != lease_token):
             return None
@@ -131,6 +131,10 @@ class InMemorySlideJobRepository:
             job.artifact_key = artifact_key
         if download_filename is not None:
             job.download_filename = download_filename
+        if review_status is not None:
+            job.review_status = review_status
+            job.review_findings = review_findings or []
+            job.published_attempt = published_attempt
         job.finished_at = finished_at or _now()
         job.updated_at = _now()
         job.lease_token = None
@@ -300,7 +304,7 @@ class SQLModelSlideJobRepository(InMemorySlideJobRepository):
         self.session.refresh(job)
         return job
 
-    async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None) -> SlideJob | None:
+    async def mark_terminal(self, job_id: UUID, *, status: str, phase: str, error: str | None = None, artifact_key: str | None = None, download_filename: str | None = None, finished_at: datetime | None = None, lease_token: str | None = None, review_status: str | None = None, review_findings: list[dict] | None = None, published_attempt: int | None = None) -> SlideJob | None:
         job = self.session.get(SlideJob, job_id)
         if job is None or (lease_token is not None and job.lease_token != lease_token):
             return None
@@ -310,6 +314,10 @@ class SQLModelSlideJobRepository(InMemorySlideJobRepository):
             job.artifact_key = artifact_key
         if download_filename is not None:
             job.download_filename = download_filename
+        if review_status is not None:
+            job.review_status = review_status
+            job.review_findings = review_findings or []
+            job.published_attempt = published_attempt
         job.finished_at = finished_at or _now()
         job.updated_at = _now()
         job.lease_token = job.lease_expires_at = None

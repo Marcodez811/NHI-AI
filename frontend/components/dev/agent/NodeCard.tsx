@@ -1,6 +1,6 @@
 import type { AgentNodeSnapshot } from "../../../lib/api/agents";
 import { serverTimeMs } from "../../../lib/datetime";
-import type { AgentAttemptView } from "./attempts";
+import { formatChangedSlides, type AgentAttemptView } from "./attempts";
 import { MetaValue } from "./MetaValue";
 import { formatElapsed, nodeLabel, statusLabel, statusTextClass } from "./format";
 import { StatusIcon } from "./StatusIcon";
@@ -11,6 +11,18 @@ function heartbeatLabel(value: string | null, now: number): string {
     if (!Number.isFinite(age)) return "時間無效";
     if (age > 30_000) return "30 秒以上未活動";
     return `${Math.floor(age / 1_000)} 秒前`;
+}
+
+const ICON_CLASSES: Record<string, string> = {
+    running: "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300",
+    completed: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300",
+    failed: "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300",
+};
+
+function changedSlidesLabel(node: AgentNodeSnapshot, attempt: AgentAttemptView | undefined): string | null {
+    // The first attempt has nothing to compare with, so only later ones report changes.
+    if (node.node_id !== "validator" || !attempt || attempt.attempt <= 1) return null;
+    return formatChangedSlides(attempt.changedSlides);
 }
 
 export function NodeCard({
@@ -24,15 +36,10 @@ export function NodeCard({
 }) {
     const currentAttempt = attempts.find((item) => item.attempt === node.attempt) ?? attempts.at(-1);
     const status = currentAttempt?.status ?? node.status;
-    const iconClass = status === "running"
-        ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-        : status === "completed"
-            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
-            : status === "failed"
-                ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
-                : "bg-secondary text-muted-foreground";
+    const iconClass = ICON_CLASSES[status] ?? "bg-secondary text-muted-foreground";
 
     const cumulativeMs = attempts.reduce((total, item) => total + (item.durationMs ?? 0), 0);
+    const changedLabel = changedSlidesLabel(node, currentAttempt);
     const completedAttempts = attempts.filter((item) => item.status === "completed" || item.status === "failed").length;
 
     return (
@@ -70,6 +77,7 @@ export function NodeCard({
                     ))}
                 </ol>
             )}
+            {changedLabel && <p className="mt-3 text-xs font-medium text-foreground">{changedLabel}</p>}
             {node.message && <p className="mt-4 border-t border-border/70 pt-3 text-xs leading-5 text-muted-foreground">{node.message}</p>}
         </article>
     );

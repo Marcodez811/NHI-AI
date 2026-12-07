@@ -286,6 +286,9 @@ def _terminal_response(result: SlidesTaskResult) -> SlidesJobStatusResponse:
         finished_at=result.finished_at,
         error=None if is_completed else "Presentation generation failed.",
         download_url=f"/api/v1/slides/jobs/{result.job_id}/download" if is_completed else None,
+        review_status=result.review_status if is_completed else None,
+        open_findings=list(result.open_findings) if is_completed else [],
+        published_attempt=result.published_attempt if is_completed else None,
     )
 
 
@@ -492,6 +495,9 @@ async def get_slides_job(
             finished_at=durable.finished_at,
             error=durable.error,
             download_url=f"/api/v1/slides/jobs/{durable.id}/download" if durable.status == JobStatus.COMPLETED.value else None,
+            review_status=durable.review_status if durable.status == JobStatus.COMPLETED.value else None,
+            open_findings=(durable.review_findings or []) if durable.status == JobStatus.COMPLETED.value else [],
+            published_attempt=durable.published_attempt if durable.status == JobStatus.COMPLETED.value else None,
             brief=_brief_from_durable(durable),
         )
     result, progress = await _lookup_job(backend, job_id)

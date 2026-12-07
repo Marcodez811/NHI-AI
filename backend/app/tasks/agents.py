@@ -199,6 +199,9 @@ async def run(payload: AgentTaskPayload) -> AgentTaskResult:
                             phase=AgentPhase(durable_job.phase),
                             artifact_key=durable_job.artifact_key,
                             download_filename=durable_job.download_filename,
+                            review_status=durable_job.review_status,
+                            open_findings=durable_job.review_findings or [],
+                            published_attempt=durable_job.published_attempt,
                             started_at=durable_job.started_at,
                             finished_at=durable_job.finished_at,
                             error=durable_job.error,
@@ -368,6 +371,9 @@ async def run(payload: AgentTaskPayload) -> AgentTaskResult:
                 download_filename=output_data.get("download_filename"),
                 finished_at=result.finished_at,
                 lease_token=slide_lease_token,
+                review_status=output_data.get("review_status"),
+                review_findings=output_data.get("open_findings"),
+                published_attempt=output_data.get("published_attempt"),
             )
             if persisted is None:
                 raise RuntimeError("slide job lease is no longer owned")

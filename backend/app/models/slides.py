@@ -63,6 +63,10 @@ class SlideJob(SQLModel, table=True):
     error: str | None = SQLField(default=None, max_length=512)
     artifact_key: str | None = SQLField(default=None, max_length=1024)
     download_filename: str | None = SQLField(default=None, max_length=512)
+    # Review quality summary: a completed job may still carry unresolved findings.
+    review_status: str | None = SQLField(default=None, max_length=32)
+    review_findings: list[dict] | None = SQLField(default=None, sa_column=Column(JSON, nullable=True))
+    published_attempt: int | None = SQLField(default=None)
     attempts: int = SQLField(default=0, ge=0)
     lease_token: str | None = SQLField(default=None, max_length=128)
     lease_expires_at: datetime | None = SQLField(default=None)
@@ -107,6 +111,16 @@ class CreateSlidesJobResponse(BaseModel):
     job_id: UUID
     status: JobStatus
     phase: AgentPhase = AgentPhase.QUEUED
+
+
+class SlideOpenFinding(BaseModel):
+    """One unresolved review finding shown next to a published deck."""
+
+    slide_number: int | None = None
+    slides: list[int] = Field(default_factory=list)
+    category: str = ""
+    claim: str = ""
+    correction: str = ""
 
 
 class SlideJobBrief(BaseModel):
@@ -219,6 +233,10 @@ class SlidesJobStatusResponse(BaseModel):
     finished_at: datetime | None = None
     error: str | None = None
     download_url: str | None = None
+    # "passed" | "open_findings" | "review_incomplete"; None while running/failed.
+    review_status: str | None = None
+    open_findings: list["SlideOpenFinding"] = Field(default_factory=list)
+    published_attempt: int | None = None
     # Durable jobs return their original input so a refreshed browser can
     # accurately describe and restart a presentation without guessing.
     brief: SlideJobBrief | None = None
@@ -266,6 +284,10 @@ class SlidesTaskResult(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     error: str | None = None
+    # Quality summary: a completed deck may still carry unresolved review findings.
+    review_status: str | None = None
+    open_findings: list[SlideOpenFinding] = Field(default_factory=list)
+    published_attempt: int | None = None
 
     @model_validator(mode="after")
     def default_terminal_phase(self) -> "SlidesTaskResult":

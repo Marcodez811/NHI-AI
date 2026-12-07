@@ -71,7 +71,22 @@ export interface SlidesJobStatusResponse {
     finished_at: string | null;
     error: string | null;
     download_url: string | null;
+    /** Only on completed jobs: "passed", "open_findings" or "review_incomplete". */
+    review_status?: SlideReviewStatus | null;
+    open_findings?: SlideOpenFinding[];
+    published_attempt?: number | null;
     brief?: SlideJobBrief | null;
+}
+
+export type SlideReviewStatus = "passed" | "open_findings" | "review_incomplete";
+
+/** One unresolved review finding delivered together with a completed deck. */
+export interface SlideOpenFinding {
+    slide_number: number | null;
+    slides: number[];
+    category: string;
+    claim: string;
+    correction: string;
 }
 
 /** Existing UI callers use this name for the polling response. */
