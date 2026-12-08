@@ -35,6 +35,14 @@ ENV UV_COMPILE_BYTECODE=1 \
     PATH="/app/.venv/bin:${PATH}" \
     NODE_PATH=/app/node_modules
 
+# Codex runs agent commands in a login shell, and /etc/profile resets PATH,
+# dropping the venv. The skills' `python3` would then be the system Python
+# without pypdf/pdfplumber, so PDF extraction fails. Put the venv back.
+RUN printf '%s\n' \
+        'case ":$PATH:" in *:/app/.venv/bin:*) ;; *) PATH="/app/.venv/bin:$PATH" ;; esac' \
+        'export PATH' \
+        > /etc/profile.d/00-app-venv.sh
+
 WORKDIR /app
 
 COPY package.json package-lock.json ./
