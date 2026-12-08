@@ -467,6 +467,9 @@ class AgentExecutionRequest(BaseModel):
     # means the caller relies on ``prompt`` alone, matching every runner's
     # behavior before this field existed.
     instructions: str | None = None
+    # Function tools for the grant-less plain agent (e.g. the slides planner's evidence
+    # lookup). Empty keeps every request exactly as before.
+    tools: tuple[Any, ...] = ()
     sandbox: Any = None
     # A raw provider JSON schema, understood only by Codex's per-turn schema
     # pass-through.  ``output_type`` below is the provider-neutral successor:

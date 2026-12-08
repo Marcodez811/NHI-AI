@@ -203,6 +203,40 @@ async def test_a_request_with_no_path_grants_runs_as_a_plain_tool_less_agent(tmp
 
 
 @pytest.mark.asyncio
+async def test_plain_agent_passes_request_tools_and_caps_turns(tmp_path):
+    from agents import function_tool
+
+    from app.services.agentic.sdk_runner import MAX_TOOL_TURNS
+
+    @function_tool
+    def lookup(query: str) -> str:
+        """Look something up."""
+        return query
+
+    fake_runner = FakeSdkRunner()
+    runner = AgentsSdkRunner(runner_factory=fake_runner, timeout_seconds=2, heartbeat_seconds=0)
+
+    await runner.run(_request(tmp_path, tools=(lookup,)))
+
+    assert fake_runner.last_call["agent"].tools == [lookup]
+    assert fake_runner.last_call["max_turns"] == MAX_TOOL_TURNS
+
+    await runner.run(_request(tmp_path))
+    assert "max_turns" not in fake_runner.last_call
+
+
+@pytest.mark.asyncio
+async def test_exceeding_the_tool_turn_cap_is_a_clear_execution_error(tmp_path):
+    from agents import MaxTurnsExceeded
+
+    fake_runner = FakeSdkRunner(error=MaxTurnsExceeded("too many"))
+    runner = AgentsSdkRunner(runner_factory=fake_runner, timeout_seconds=2, heartbeat_seconds=0)
+
+    with pytest.raises(WorkflowExecutionError, match="tool turns"):
+        await runner.run(_request(tmp_path))
+
+
+@pytest.mark.asyncio
 async def test_a_request_with_a_read_only_grant_still_builds_the_sandbox_agent(tmp_path):
     input_dir = tmp_path / "input"
     input_dir.mkdir()
@@ -424,3 +458,15 @@ async def test_bare_model_keeps_default_openai_run_configuration(tmp_path):
     assert config.model_settings is None
     assert config.tracing_disabled is False
     assert config.model_provider.get_model("gpt-example").model == "gpt-example"
+
+
+def test_evidence_tool_calls_get_readable_progress_messages():
+    from app.services.agentic.sdk_runner import _sdk_stream_progress
+
+    def event(name, arguments):
+        item = SimpleNamespace(raw_item=SimpleNamespace(name=name, arguments=arguments))
+        return RunItemStreamEvent(name="tool_called", item=item)
+
+    assert _sdk_stream_progress(event("search_evidence", '{"query": "健康存摺"}'))[1] == "搜尋證據：健康存摺"
+    assert _sdk_stream_progress(event("read_evidence", '{"ids": ["a", "b", "c"]}'))[1] == "讀取 3 個證據區塊"
+    assert _sdk_stream_progress(event("other_tool", "{}"))[1] == "The agent started a workflow work step"

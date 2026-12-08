@@ -36,7 +36,12 @@ from app.services.slides.adapter import (
     planner_source_rules,
     slides_adapter,
 )
-from app.services.slides.evidence import EvidenceError, build_planner_evidence_block, validate_outline_evidence_references
+from app.services.slides.evidence import (
+    EvidenceError,
+    build_planner_evidence,
+    unread_evidence_refs,
+    validate_outline_evidence_references,
+)
 from app.services.slides.outline_repository import (
     OutlineAlreadyApprovedError,
     SlideOutlineRepository,
@@ -176,13 +181,14 @@ class PlannerConversationService:
         model = planner.model if planner else slides_adapter.planner_model
         effort = planner.reasoning_effort if planner else slides_adapter.planner_reasoning_effort
         instructions = _conversation_prompt(latest, message, runner_name=runner_name, brief=brief)
+        planner_evidence = None
         if runner_name == "agents":
             # Same "no grants -> no sandbox" shape as the worker's first-revision
             # activation (_execute_planning, app/services/agentic/service.py): the
             # compact evidence goes into the prompt instead of a filesystem grant.
             try:
-                evidence_block = await asyncio.to_thread(
-                    build_planner_evidence_block,
+                planner_evidence = await asyncio.to_thread(
+                    build_planner_evidence,
                     workspace,
                     max_chars=app_settings.value("agents.limits.planner_max_evidence_chars"),
                 )
@@ -199,8 +205,9 @@ class PlannerConversationService:
                 model=model,
                 reasoning_effort=effort,
                 workspace=workspace,
-                prompt=evidence_block,
-                instructions=instructions,
+                prompt=planner_evidence.prompt_block,
+                instructions=instructions + planner_evidence.instructions_addendum,
+                tools=planner_evidence.tools,
                 output_type=SlideOutline,
             )
         else:
@@ -236,6 +243,11 @@ class PlannerConversationService:
             validate_outline_evidence_references(outline, evidence_path)
         except EvidenceError:
             yield _sse("error", {"code": "planner_invalid_evidence", "message": "大綱引用了不存在的佐證資料，請重新提出要求。"})
+            return
+        if planner_evidence is not None and planner_evidence.mode == "lookup" and unread_evidence_refs(
+            outline, planner_evidence.read_ids
+        ):
+            yield _sse("error", {"code": "planner_invalid_evidence", "message": "大綱引用了未讀取過的佐證資料，請重新提出要求。"})
             return
         try:
             revision = await outline_repository.create_next_revision(job_id, outline, session_id=latest.session_id)

@@ -462,6 +462,24 @@ def _stage_writable_paths(adapter: Any, stage: str, workspace: Path) -> tuple[Pa
     return tuple(Path(item) for item in (values or ()))
 
 
+async def _planner_evidence_input(adapter: Any, value: Any, workspace: Path) -> tuple[str, tuple[Any, ...], str]:
+    """Return the "agents" planner's ``(prompt, tools, instructions addendum)``.
+
+    Prefers the adapter's ``build_planning_evidence`` hook (inline block, or an index plus
+    lookup tools for sources over the size limit); an adapter that only has the older
+    string-returning ``build_planning_evidence_block`` keeps the inline, tool-less shape.
+    """
+
+    hook = getattr(adapter, "build_planning_evidence", None)
+    if hook is not None:
+        evidence = await _call(hook, value, workspace)
+        return str(evidence.prompt_block), tuple(evidence.tools), str(evidence.instructions_addendum)
+    legacy_hook = getattr(adapter, "build_planning_evidence_block", None)
+    if legacy_hook is None:
+        raise WorkflowExecutionError("planner evidence rendering hook is missing")
+    return str(await _call(legacy_hook, value, workspace)), (), ""
+
+
 async def _planning_instructions(adapter: Any, value: Any, workspace: Path, runner_name: str) -> str:
     """Call the adapter's planning-prompt hook, tolerating an older two-arg signature.
 
@@ -625,16 +643,14 @@ async def _execute_planning(
         # through a sandbox filesystem grant, so this activation carries no path
         # grants at all. The Codex branch below is unchanged -- it still reads
         # work/evidence.json through its bwrap sandbox exactly as before.
-        evidence_hook = getattr(adapter, "build_planning_evidence_block", None)
-        if evidence_hook is None:
-            raise WorkflowExecutionError("planner evidence rendering hook is missing")
-        prompt = str(await _call(evidence_hook, value, workspace))
-        agent_instructions: str | None = instructions
+        prompt, planner_tools, addendum = await _planner_evidence_input(adapter, value, workspace)
+        agent_instructions: str | None = instructions + addendum
         read_only_paths: tuple[Path, ...] = ()
         writable_paths: tuple[Path, ...] = ()
     else:
         prompt = instructions
         agent_instructions = None
+        planner_tools = ()
         read_only_paths = _stage_read_only_paths(adapter, "planner", workspace)
         writable_paths = _stage_writable_paths(adapter, "planner", workspace)
     request = AgentExecutionRequest(
@@ -647,6 +663,7 @@ async def _execute_planning(
         workspace=workspace,
         prompt=prompt,
         instructions=agent_instructions,
+        tools=planner_tools,
         sandbox=_stage_sandbox(adapter, "planner"),
         output_type=getattr(adapter, "planner_output_type", None),
         skill_names=_stage_skills(adapter, "planner", staged),

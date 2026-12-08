@@ -14,9 +14,10 @@ import json
 import os
 import re
 import tempfile
+from dataclasses import dataclass, field
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable, Literal
 
 from .source_manifest import SlideSource, load_source_manifest
 
@@ -781,6 +782,21 @@ def render_compact_evidence(
     full.
     """
 
+    compact_blocks, total_text_chars = _compact_blocks(evidence, sources)
+    if total_text_chars > max_chars:
+        raise EvidenceError(
+            f"frozen evidence has {total_text_chars} characters of block text, over the "
+            f"planner's {max_chars} character limit; the presentation is too large to "
+            "plan in one turn from inlined evidence"
+        )
+    return _render_inline(compact_blocks)
+
+
+def _compact_blocks(
+    evidence: Mapping[str, Any], sources: Sequence[SlideSource]
+) -> tuple[list[dict[str, Any]], int]:
+    """Project every block to ``id``/``source``/``citation``/``text`` and total its text."""
+
     display_names = {source.staged_filename: source.display_name for source in sources}
     documents_by_id = {
         str(document.get("document_id")): document
@@ -800,15 +816,16 @@ def render_compact_evidence(
                 "source": _block_source_display_name(raw_block, documents_by_id, display_names),
                 "citation": _block_citation(raw_block),
                 "text": text,
+                "kind": str(raw_block.get("kind", "")),
             }
         )
-    if total_text_chars > max_chars:
-        raise EvidenceError(
-            f"frozen evidence has {total_text_chars} characters of block text, over the "
-            f"planner's {max_chars} character limit; the presentation is too large to "
-            "plan in one turn from inlined evidence"
-        )
-    rendered_blocks = "\n".join(canonical_json(block) for block in compact_blocks)
+    return compact_blocks, total_text_chars
+
+
+def _render_inline(compact_blocks: Sequence[Mapping[str, Any]]) -> str:
+    rendered_blocks = "\n".join(
+        canonical_json({key: block[key] for key in ("id", "source", "citation", "text")}) for block in compact_blocks
+    )
     return f"<evidence>\n{_EVIDENCE_HYGIENE_NOTICE}\n{rendered_blocks}\n</evidence>"
 
 
@@ -828,6 +845,168 @@ def build_planner_evidence_block(workspace: Path, *, max_chars: int) -> str:
     return render_compact_evidence(evidence, sources, max_chars=max_chars)
 
 
+PLANNER_LOOKUP_INSTRUCTIONS = """
+
+## Large source: evidence index and lookup tools
+The `<evidence_index>` block is only a table of contents: each line carries a block id and a
+short snippet, not the block's content. Before proposing sections, use `search_evidence`
+(keyword search) and `read_evidence` (full text by id) to read the blocks you need. Cite in
+`evidence_refs` only ids you have read with `read_evidence`; an outline citing an unread id
+is rejected. You have a limited tool budget (about 30 steps), so read several ids per
+`read_evidence` call and stop searching once you can write the outline."""
+
+_SNIPPET_CHARS = 60
+_SEARCH_SNIPPET_CHARS = 200
+_READ_BUDGET_CHARS = 20_000
+
+
+@dataclass(frozen=True)
+class PlannerEvidence:
+    """What the "agents" planner receives: a prompt block, optional lookup tools, read ids.
+
+    ``inline`` mode is today's full ``<evidence>`` block with no tools. ``lookup`` mode
+    is a table of contents plus ``search_evidence``/``read_evidence`` tools; every id
+    ``read_evidence`` returns is recorded in ``read_ids`` so a citation check can require
+    that the planner actually read what it cites.
+    """
+
+    prompt_block: str
+    tools: tuple[Any, ...]
+    mode: Literal["inline", "lookup"]
+    read_ids: set[str] = field(default_factory=set)
+    instructions_addendum: str = ""
+
+
+def _label_text(citation: Any) -> str:
+    return citation if isinstance(citation, str) else canonical_json(citation)
+
+
+def _collapse(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _render_index(compact_blocks: Sequence[Mapping[str, Any]]) -> str:
+    lines: list[str] = []
+    current_source: str | None = None
+    for block in compact_blocks:
+        if block["source"] != current_source:
+            current_source = block["source"]
+            lines.append(f"[來源: {current_source}]")
+        snippet = _collapse(block["text"])[:_SNIPPET_CHARS]
+        lines.append(f"id={block['id']} | {_label_text(block['citation'])} | {block['kind']} | {snippet}")
+    body = "\n".join(lines)
+    return f"<evidence_index>\n{_EVIDENCE_HYGIENE_NOTICE}\n{body}\n</evidence_index>"
+
+
+def _search_snippet(text: str, term: str) -> str:
+    collapsed = _collapse(text)
+    position = max(collapsed.find(term), 0)
+    start = max(position - _SEARCH_SNIPPET_CHARS // 4, 0)
+    return collapsed[start : start + _SEARCH_SNIPPET_CHARS]
+
+
+def _search_blocks(blocks: Sequence[Mapping[str, Any]], query: str, limit: int) -> str:
+    terms = query.split()
+    if not terms:
+        return "請提供至少一個搜尋關鍵字。"
+    scored: list[tuple[int, int, Mapping[str, Any], str]] = []
+    for index, block in enumerate(blocks):
+        text = str(block["text"])
+        hit_terms = [term for term in terms if term in text]
+        if hit_terms:
+            scored.append((-len(hit_terms), index, block, hit_terms[0]))
+    if not scored:
+        return f"沒有找到符合「{query}」的證據區塊；可換關鍵字再試。"
+    scored.sort(key=lambda row: row[:2])
+    lines = [
+        f"id={block['id']} | {block['source']} | {_label_text(block['citation'])} | {_search_snippet(str(block['text']), term)}"
+        for _, _, block, term in scored[: max(1, min(20, limit))]
+    ]
+    return f"找到 {len(scored)} 個證據區塊（顯示前 {len(lines)} 個；以 read_evidence 讀取全文後才能引用）：\n" + "\n".join(lines)
+
+
+def _read_blocks(
+    blocks_by_id: Mapping[str, Mapping[str, Any]], ids: Sequence[str], read_ids: set[str]
+) -> str:
+    parts: list[str] = []
+    used = 0
+    for block_id in ids:
+        block = blocks_by_id.get(block_id)
+        if block is None:
+            parts.append(f"[錯誤] 找不到證據區塊 id={block_id}")
+            continue
+        text = str(block["text"])
+        if parts and used and used + len(text) > _READ_BUDGET_CHARS:
+            parts.append(f"[略過] id={block_id} 超出單次讀取上限，請另行呼叫 read_evidence 讀取")
+            continue
+        used += len(text)
+        read_ids.add(block_id)
+        parts.append(f"id={block_id} | {block['source']} | {_label_text(block['citation'])}\n{text}")
+    return "\n\n".join(parts)
+
+
+def _lookup_tools(compact_blocks: Sequence[Mapping[str, Any]], read_ids: set[str]) -> tuple[Any, ...]:
+    from agents.tool import function_tool
+
+    blocks_by_id = {str(block["id"]): block for block in compact_blocks}
+
+    def search_evidence(query: str, limit: int = 10) -> str:
+        """Keyword-search this presentation's source evidence blocks.
+
+        Args:
+            query: One or more keywords separated by spaces; blocks matching more keywords rank higher.
+            limit: Maximum number of blocks to return (1-20).
+        """
+
+        return _search_blocks(compact_blocks, query, limit)
+
+    def read_evidence(ids: list[str]) -> str:
+        """Read the full text of evidence blocks by id. Only blocks you have read may be cited.
+
+        Args:
+            ids: Block ids from the evidence index or from search results.
+        """
+
+        return _read_blocks(blocks_by_id, ids, read_ids)
+
+    return (
+        function_tool(search_evidence, name_override="search_evidence"),
+        function_tool(read_evidence, name_override="read_evidence"),
+    )
+
+
+def build_planner_evidence(workspace: Path, *, max_chars: int) -> PlannerEvidence:
+    """Build the planner's evidence input: inlined when it fits, else an index plus lookup tools.
+
+    Under ``max_chars`` of block text the result is exactly
+    ``build_planner_evidence_block``'s string with no tools. Over it, the planner gets a
+    table of contents and per-job tools; only a table of contents that itself exceeds
+    ``max_chars`` still raises ``EvidenceError``.
+    """
+
+    evidence = load_frozen_evidence(workspace / "work" / "evidence.json")
+    sources = load_source_manifest(workspace / "work" / "sources.json")
+    compact_blocks, total_text_chars = _compact_blocks(evidence, sources)
+    if total_text_chars <= max_chars:
+        return PlannerEvidence(_render_inline(compact_blocks), (), "inline")
+    index = _render_index(compact_blocks)
+    if len(index) > max_chars:
+        raise EvidenceError(
+            f"the evidence index alone has {len(index)} characters, over the planner's "
+            f"{max_chars} character limit; the presentation's sources are too large to plan"
+        )
+    read_ids: set[str] = set()
+    return PlannerEvidence(
+        index, _lookup_tools(compact_blocks, read_ids), "lookup", read_ids, PLANNER_LOOKUP_INSTRUCTIONS
+    )
+
+
+def unread_evidence_refs(outline: "SlideOutline", read_ids: set[str]) -> list[str]:
+    """Return the sorted evidence ids the outline cites without having read them."""
+
+    return sorted({ref for node in outline.nodes for ref in node.evidence_refs if ref not in read_ids})
+
+
 # Names used by integrations that prefer explicit verbs are kept as aliases;
 # all entry points share the same validation and atomic-freeze behavior.
 validate_extracted_artifacts = validate_extraction
@@ -837,6 +1016,9 @@ verify_frozen_evidence = load_frozen_evidence
 __all__ = [
     "EVIDENCE_STORE_VERSION",
     "EvidenceError",
+    "PLANNER_LOOKUP_INSTRUCTIONS",
+    "PlannerEvidence",
+    "build_planner_evidence",
     "build_planner_evidence_block",
     "canonical_json",
     "consolidate_evidence",
@@ -846,6 +1028,7 @@ __all__ = [
     "render_compact_evidence",
     "sha256_bytes",
     "sha256_file",
+    "unread_evidence_refs",
     "validate_extraction",
     "validate_extracted_artifacts",
     "validate_frozen_evidence",

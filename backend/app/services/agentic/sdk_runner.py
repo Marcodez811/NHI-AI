@@ -121,6 +121,9 @@ from .runner import ProgressReporter, WorkflowExecutionError, WorkflowTimeoutErr
 # with nothing mounted and only the paths explicitly granted below ever become visible.
 _RESTRICTED_MANIFEST_ROOT = "/workspace"
 
+# Cap on model/tool round-trips for a request that carries function tools.
+MAX_TOOL_TURNS = 30
+
 StreamEvent = RawResponsesStreamEvent | RunItemStreamEvent | AgentUpdatedStreamEvent
 
 # Maps ``RunItemStreamEvent.name`` onto the same non-sensitive (stage, message)
@@ -141,6 +144,24 @@ _RUN_ITEM_PROGRESS: dict[str, tuple[str, str]] = {
 }
 
 
+def _tool_call_message(event: RunItemStreamEvent) -> str | None:
+    """Readable timeline text for the planner's evidence lookup tools, else ``None``."""
+
+    raw = getattr(event.item, "raw_item", None)
+    name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", None)
+    arguments = raw.get("arguments") if isinstance(raw, dict) else getattr(raw, "arguments", None)
+    if name not in ("search_evidence", "read_evidence"):
+        return None
+    try:
+        parsed = json.loads(arguments or "{}")
+    except (TypeError, ValueError):
+        parsed = {}
+    if name == "search_evidence":
+        return f"搜尋證據：{str(parsed.get('query', ''))[:60]}"
+    ids = parsed.get("ids")
+    return f"讀取 {len(ids) if isinstance(ids, list) else 0} 個證據區塊"
+
+
 def _sdk_stream_progress(event: StreamEvent) -> tuple[str, str, str] | None:
     """Return ``(stage, message, sdk_event_name)`` for a reportable SDK event, else ``None``.
 
@@ -150,6 +171,10 @@ def _sdk_stream_progress(event: StreamEvent) -> tuple[str, str, str] | None:
     """
 
     if isinstance(event, RunItemStreamEvent):
+        if event.name == "tool_called":
+            readable = _tool_call_message(event)
+            if readable is not None:
+                return ("working", readable, event.name)
         mapped = _RUN_ITEM_PROGRESS.get(event.name)
         return (mapped[0], mapped[1], event.name) if mapped is not None else None
     if isinstance(event, AgentUpdatedStreamEvent):
@@ -307,6 +332,7 @@ def _build_plain_agent(
         model=effective_model,
         model_settings=_reasoning_model_settings(effective_effort),
         output_type=request.output_type,
+        **({"tools": list(request.tools)} if request.tools else {}),
     )
 
 
@@ -484,7 +510,8 @@ class AgentsSdkRunner:
                     default_reasoning_effort=self.reasoning_effort,
                 )
             await reporter.emit(turn_phase.value, f"Agent {request.node_id} step is running.", phase=turn_phase)
-            streamed = self.runner_factory.run_streamed(agent, request.prompt, run_config=run_config)
+            run_kwargs = {"max_turns": MAX_TOOL_TURNS} if request.tools else {}
+            streamed = self.runner_factory.run_streamed(agent, request.prompt, run_config=run_config, **run_kwargs)
             try:
                 async for event in streamed.stream_events():
                     progress = _sdk_stream_progress(event)
@@ -507,7 +534,11 @@ class AgentsSdkRunner:
                 await _persist_audits(request.audit_path, provider_run_id, [audit])
                 raise
             except _SDK_TURN_FAILURES as exc:
-                error_message = safe_error(str(exc), "Agents SDK turn failed.")
+                error_message = (
+                    f"The agent used more than {MAX_TOOL_TURNS} tool turns without finishing."
+                    if isinstance(exc, MaxTurnsExceeded)
+                    else safe_error(str(exc), "Agents SDK turn failed.")
+                )
                 audit = TurnAudit(
                     turn_id=provider_run_id,
                     kind=request.node_id,

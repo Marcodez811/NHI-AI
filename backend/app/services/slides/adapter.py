@@ -203,6 +203,11 @@ class SlidesWorkflowAdapter(BaseWorkflowAdapter[SlidesTaskPayload, SlidesTaskRes
     input_type = SlidesTaskPayload
     output_type = SlidesTaskResult
 
+    def __init__(self) -> None:
+        super().__init__()
+        # Lookup-mode PlannerEvidence per job, read by post_planning (read-before-cite rule).
+        self._planner_evidence: dict[Any, Any] = {}
+
     @property
     def author_model(self) -> str:
         selected = stage_settings("author")
@@ -565,17 +570,28 @@ the frozen `work/evidence.json` store after this activation.
         which stage raised it.
         """
 
-        del value
-        from .evidence import EvidenceError, build_planner_evidence_block
+        return (await self.build_planning_evidence(value, workspace)).prompt_block
+
+    async def build_planning_evidence(self, value: SlidesTaskPayload, workspace: Path) -> Any:
+        """Build the planner's ``PlannerEvidence`` (inline block, or index plus lookup tools).
+
+        In lookup mode the evidence object -- whose ``read_ids`` the tools fill in while
+        the planner runs -- is stashed per job so ``post_planning`` can enforce the
+        read-before-cite rule without the generic coordinator carrying slides state.
+        """
+
+        from .evidence import EvidenceError, build_planner_evidence
 
         try:
-            return await asyncio.to_thread(
-                build_planner_evidence_block,
+            evidence = await asyncio.to_thread(
+                build_planner_evidence,
                 workspace,
                 max_chars=app_settings.value("agents.limits.planner_max_evidence_chars"),
             )
         except EvidenceError as exc:
             raise JobError("planning", str(exc)) from exc
+        self._planner_evidence[value.job_id] = evidence
+        return evidence
 
     async def post_planning(self, value: SlidesTaskPayload, result: AgentExecutionResult, workspace: Path) -> None:
         """Validate and persist the planner's proposal as durable revision 1.
@@ -591,12 +607,17 @@ the frozen `work/evidence.json` store after this activation.
 
         from app.db import engine
 
-        from .evidence import EvidenceError, validate_outline_evidence_references
+        from .evidence import EvidenceError, unread_evidence_refs, validate_outline_evidence_references
         from .outline_repository import SQLModelSlideOutlineRepository
 
         outline = result.output
+        planner_evidence = self._planner_evidence.pop(value.job_id, None)
         if not isinstance(outline, SlideOutline):
             raise JobError("planning", "planner did not return a structured outline")
+        if planner_evidence is not None and planner_evidence.mode == "lookup":
+            unread = unread_evidence_refs(outline, planner_evidence.read_ids)
+            if unread:
+                raise JobError("planning", "outline cited evidence the planner never read: " + ", ".join(unread))
         try:
             validate_outline_evidence_references(outline, workspace / "work" / "evidence.json")
         except EvidenceError as exc:
