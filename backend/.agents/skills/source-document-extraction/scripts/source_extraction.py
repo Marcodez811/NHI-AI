@@ -9,6 +9,7 @@ import re
 import stat
 import sys
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 try:
@@ -268,6 +269,35 @@ def ocr_page(pdfium: Any, pytesseract: Any, path: Path, number: int) -> tuple[st
     return " ".join(w for _, w in active), bbox, sum(conf) / len(conf) if conf else 0.0
 
 
+def _char_in_bbox(char: dict[str, Any], bbox: Any) -> bool:
+    # Same midpoint rule pdfplumber's Table.extract uses to assign a char to a cell.
+    h_mid = (char["x0"] + char["x1"]) / 2; v_mid = (char["top"] + char["bottom"]) / 2
+    x0, top, x1, bottom = bbox
+    return x0 <= h_mid < x1 and top <= v_mid < bottom
+
+
+def _words_outside_tables(words: list[dict[str, Any]], tables: list[Any], table_texts: list[str]) -> list[dict[str, Any]]:
+    """Drop page words whose text already appears in a detected table's cells.
+
+    A boxed article is detected as a one-cell table, so the page text and the
+    table block repeated the same text. A word is dropped only when every one
+    of its chars falls in a table cell by pdfplumber's own assignment rule, so
+    that char is guaranteed to be in the table text. As a final check, every
+    non-space char of the full page text must still be present (by count) in
+    the kept words plus the table texts; otherwise the page keeps all words.
+    """
+    if not tables:
+        return words
+    cells = [(row.bbox, cell) for table in tables for row in table.rows for cell in row.cells if cell is not None]
+    kept = [w for w in words if not (w.get("chars") and all(any(_char_in_bbox(c, rb) and _char_in_bbox(c, cb) for rb, cb in cells) for c in w["chars"]))]
+    if len(kept) == len(words):
+        return words
+    count = lambda s: Counter(ch for ch in s if not ch.isspace())
+    full = count("".join(w.get("text", "") for w in words))
+    covered = count("".join(w.get("text", "") for w in kept) + "".join(table_texts))
+    return kept if not (full - covered) else words
+
+
 def extract_pdf(path: Path, output: Path, document_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str]]:
     del output
     warnings: list[str] = []; blocks: list[dict[str, Any]] = []; pdfplumber = import_optional("pdfplumber"); pypdf = import_optional("pypdf")
@@ -276,15 +306,18 @@ def extract_pdf(path: Path, output: Path, document_id: str) -> tuple[list[dict[s
         try:
             with pdfplumber.open(str(path)) as pdf:
                 for number, page in enumerate(pdf.pages, 1):
-                    words = page.extract_words(use_text_flow=True, keep_blank_chars=False) or []; text = " ".join(w.get("text", "") for w in words).strip()
-                    if text:
-                        bbox = [min(w["x0"] for w in words), min(w["top"] for w in words), max(w["x1"] for w in words), max(w["bottom"] for w in words)]
-                        blocks.append(make_block(document_id, "paragraph", text, pdf_locator(number, bbox), extraction="pdfplumber_words"))
-                    detected_tables = page.find_tables()
+                    words = page.extract_words(use_text_flow=True, keep_blank_chars=False, return_chars=True) or []; text = " ".join(w.get("text", "") for w in words).strip()
+                    detected_tables = page.find_tables(); table_blocks = []
                     for ti, detected in enumerate(detected_tables):
                         table = detected.extract()
                         rows = [[{"row": ri, "column": ci, "text": cell or "", "colspan": 1, "vertical_merge": None} for ci, cell in enumerate(row)] for ri, row in enumerate(table)]
-                        blocks.append(make_block(document_id, "table", "\n".join(" | ".join(c["text"] for c in row) for row in rows), {**pdf_locator(number, list(detected.bbox)), "table_index": ti}, rows=rows))
+                        table_blocks.append(make_block(document_id, "table", "\n".join(" | ".join(c["text"] for c in row) for row in rows), {**pdf_locator(number, list(detected.bbox)), "table_index": ti}, rows=rows))
+                    page_words = _words_outside_tables(words, list(detected_tables), [b["text"] for b in table_blocks])
+                    page_text = " ".join(w.get("text", "") for w in page_words).strip()
+                    if page_text:
+                        bbox = [min(w["x0"] for w in page_words), min(w["top"] for w in page_words), max(w["x1"] for w in page_words), max(w["bottom"] for w in page_words)]
+                        blocks.append(make_block(document_id, "paragraph", page_text, pdf_locator(number, bbox), extraction="pdfplumber_words"))
+                    blocks.extend(table_blocks)
                     for ii, image in enumerate(page.images or []):
                         bbox = [image.get("x0", 0), image.get("top", 0), image.get("x1", 0), image.get("bottom", 0)]
                         blocks.append(make_block(document_id, "figure", "", {**pdf_locator(number, bbox), "image_index": ii}, metadata={"width": image.get("width"), "height": image.get("height")}))
